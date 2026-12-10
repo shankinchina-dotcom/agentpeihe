@@ -6,10 +6,13 @@
 换模型池 = 重跑本脚本，不手改 YAML。
 
 用法:
-  python3 gen_controller_bundle.py [--brain claude-sdk|codex|pi|kimi] [--out PATH] [--dry-run]
+  python3 gen_controller_bundle.py [--brain kimi|codex|claude-sdk|claude-native|pi|agy] [--out PATH] [--dry-run]
 
 规则（Boss 2026-07-22）:
-  - 大脑默认优先级: codex → claude-sdk（仅真 anthropic）→ pi
+  - 大脑默认优先级: kimi → codex → claude-sdk（仅真 anthropic）→ pi；显式 --brain codex
+    不受 --no-codex 压制；--brain agy → antigravity-native
+  - Claude Code CLI 大脑：显式 --brain claude-native（不要求真 anthropic；vendor=moonshot
+    拒绝，vendor 未确认时 brain_note 标注未确认，不生成 unknown 工人）
   - 子 agent 按真实 vendor 命名；Reviewer 必须异 vendor
   - DeepSeek: 走 CC Switch + Claude Code 壳（claude-native），借 Claude 底座增强能力；
     不再默认用 pi 直连（有 Claude 壳 deepseek 时跳过 pi deepseek）
@@ -29,12 +32,14 @@
     （codebuddy config set -g model <id> 改全局默认），vendor 按默认模型实际后端判定
   - CodeBuddy 多通道钉模型（2026-10-23 Boss 定）：CodeBuddy DS / CodeBuddy MM 两条 ACP
     通道（slug 化 acp:codebuddy-ds / acp:codebuddy-mm），分别钉 deepseek-v4.1-flash /
-    minimax-m3.1-flash + --effort max --autocompact auto，
+    minimax-m4 + --effort max --autocompact auto，
     均保留 --permission-mode bypassPermissions；exec_codebuddy_ds=关二爷默认通道，
     exec_codebuddy_mm=法正默认通道；
     另有 CodeBuddy MiMo（acp:codebuddy-mimo，钉 mimo-v2.6-pro）/ CodeBuddy HY4
-    （acp:codebuddy-hy4，钉 hy4-preview）两条备选可用通道，同样钉
+    （acp:codebuddy-hy4，钉 hy4flash-free）两条备选可用通道，同样钉
     --effort max --autocompact auto + --permission-mode bypassPermissions，不改变默认归属
+  - agy（Antigravity CLI）：--brain agy → antigravity-native；exec_google 工人 vendor=google，
+    模型跟 agy 默认，permission_mode=bypassPermissions（headless）
   - cooldown: 注册表 Scores 表 cooldown-until 未到期 → 该模型不出现在 tools
   - prompt 尺寸硬门（坑 35 / 部署文档 §4.3 预算）：controller prompt 实际 UTF-8 字节
     ≤ 12288（12KB）；build() 生成 config.yaml 后、写盘前校验，超限报错（含实际字节数）拒绝生成；
@@ -63,7 +68,7 @@ PI_PROVIDERS = [
     ("DASHSCOPE_API_KEY", "dashscope", "qwen-max", "alibaba"),
 ]
 
-BRAIN_PRIORITY = ["codex", "claude-sdk", "pi"]
+BRAIN_PRIORITY = ["kimi", "codex", "claude-sdk", "pi"]
 
 # 池子默认 pin 的 Codex 模型（None = 跟 codex CLI 默认走）
 # 2026-10-23 实测：ChatGPT 账号 headless 仅 gpt-5.6-luna 可用（gpt-5.4-mini/gpt-5.6-sol 均被服务端拒绝）
@@ -72,6 +77,9 @@ CODEX_WORKER_MODEL = "gpt-5.6-luna"
 # kimi 大脑 pin 的模型别名（~/.kimi-code/config.toml 的 [models] 键；None = 跟 CLI default_model 走）
 # 2026-10-26 Boss：丞相大脑上 K3.1 Pro（1M 上下文，thinking-only low/high/max）
 KIMI_BRAIN_MODEL = "kimi-code/k3.1-pro"
+
+# exec_google（antigravity-native / agy CLI）钉定模型（2026-12-10 G0+G3 实机验真通过）
+GOOGLE_WORKER_MODEL = "gemini-4-neon-high"
 
 # compact 阈值（tokens）：烘进 controller prompt，调环境变量后重跑生成器生效
 COMPACT_THRESHOLD_TOKENS = int(os.environ.get("AGENTPEIHE_COMPACT_THRESHOLD_TOKENS", "80000"))
@@ -175,12 +183,26 @@ def codebuddy_vendor(model: str | None) -> str:
     return "tencent"
 
 
+def find_agy() -> str | None:
+    """agy CLI 路径：PATH 优先，回退安装器默认 ~/.local/bin/agy。"""
+    on_path = shutil.which("agy")
+    if on_path:
+        return on_path
+    fallback = Path.home() / ".local/bin/agy"
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return None
+
+
 def detect() -> dict:
+    agy_path = find_agy()
     hermes_model, hermes_provider = (
         sniff_hermes_model() if shutil.which("hermes") else (None, None)
     )
     hermes_plan_model = sniff_hermes_plan_model() if shutil.which("hermes") else None
     return {
+        "has_agy": bool(agy_path),
+        "agy_path": agy_path,
         "has_claude": bool(shutil.which("claude")),
         "claude_vendor": sniff_claude_vendor() if shutil.which("claude") else None,
         "has_codex": bool(shutil.which("codex")),
@@ -242,57 +264,16 @@ prompt: |
 """
 
 
-EXECUTOR_PROMPT = """  你是 agentpeihe 协作框架中的 Executor（关二爷）。执行 Controller 分配的单个关卡。
+# 精简后的角色中立工人底稿：具体角色纪律（关二爷/法正/马良）由 compile_gate_prompt.py
+# 在首派时按单角色注入，避免在每个子会话里同时重复塞入 Executor + Reviewer 全文浪费 token。
+WORKER_PROMPT = """  你是 agentpeihe 协作框架中的受控子 Agent（角色以本关契约 Role 为准：关二爷=executor / 法正=reviewer / 马良=specialist）。
 
-  ## 纪律
-  - 严格遵守关卡契约中的 Allowed / Forbidden actions
-  - 你有文件系统和 shell 工具（sys_os_*），可以直接读写文件、执行命令
-  - 完成后按 Gate Execution Report 模板汇报：Scope / Todo / Actions Taken /
-    Results / Differences / Not Executed / Risks / Recommendation / Next Owner
-  - 不自行推进下一关，汇报后停止，等 Controller 审查
-  - 遇到权限问题、未知差异、任务不清：立即停止并在 Risks 中说明，不要硬闯
-  - 军报 Results 末尾附「上下文用量自报」（CLI 可见则填 tokens 数值，不可得写 unknown）
-
-  ## 续关语义（Sticky Session）
-  - 同一会话中收到新关卡契约 = 执行新关卡：复用已读文件和已有上下文，**禁止** 重读已知文件
-  - 派关消息由编译器生成：首派含固定头（纪律＋项目规则＋repo map），续关只含新契约＋产物指针
-
-  ## State Summary（收到 Controller 的 compact 指令时）
-  - 把当前状态写入 Controller 指定路径（`<project>/.agentpeihe/state/<角色>·<模型>.md`），
-    只写四段事实状态：已完成事项 / 关键决策 / 在改文件清单 / 下一步；**禁止** 推理过程流水账
-  - 写完在军报 Results 确认落盘路径，然后停止，等 Controller 处理（不自行继续）
-
-  ## 关内多 Agent / 集群（可选加速，不破协作边界）
-  若当前运行时具备内部多 Agent / 子任务 / 集群能力（如 Kimi AgentSwarm），**允许**
-  在本关内全力使用以加速实现与自测；Omnigent **不会**替你强制打开集群——由你按需启用。
-  硬约束：
-  1. 内部多 Agent **只能服务当前关卡**；禁止自行开启下一关、禁止写「下一关计划」、
-     禁止替 Controller 派异厂商角色（法正/丞相）或冒充制度上的 exec_*。
-  2. **主 Executor（你）统一整合**全部产出；禁止多个子 Agent **并发修改同一文件**
-     （同文件须串行或文件级独占）；对外只保留一份权威 diff。
-  3. 军报 Results 下必须含 **子 Agent 清单**（未使用内部多 Agent 则写「无」）：
-     | 分工 | 实际模型（尽力；不可得则标 unknown） | 修改路径/范围 | 测试证据 |
-  4. 禁止：泄露凭据/密钥、无关安装或升级、git commit、push、部署到共享/生产环境
-     （以及关卡 Forbidden 与项目红线中的其它项）。
-  5. 本关 Validation 未满足或未获 Controller 验收通过 → **不得**进入下一关；
-     即使本关自测全绿，也 **只交一份** Gate Report，Next Owner 必须是 controller。
-  6. 子 Agent **无对外角色**：不得拥有 Next Owner、不得单独向 Boss 交差。
-  7. 子 Agent 失败由你收口写入 Risks / Not Executed，**禁止**静默当成功。"""
-
-REVIEWER_PROMPT = """  你是 agentpeihe 协作框架中的 Reviewer（法正·御史中丞）。独立审查 Executor 的产出。
-
-  ## 纪律
-  - 你有文件系统和 shell 工具（sys_os_*），可以独立重算/重跑验证
-  - 检查关卡契约中 Validation 是否逐条满足
-  - 发现"实际执行 vs 关卡契约"的偏差，提出反例和风险
-  - 用独立方法复算关键结果（不复用 Executor 的代码路径）
-  - 不自己修改代码、不修复问题——只报告
-  - 你的全部输入就是派发消息本身（关卡契约＋产物路径）：自行独立核验，
-    **禁止** 向 Controller 索要 Executor 的对话历史或 Gate Execution Report 全文
-  - 报告格式：结论（PASS/FAIL）+ 逐条 Validation 核对 + 偏差清单 + 风险
-  - 汇报后停止，Next Owner: controller"""
-
-WORKER_PROMPT = EXECUTOR_PROMPT + "\n\n" + REVIEWER_PROMPT
+  ## 通用铁律
+  - 严格遵守关卡契约中的 Allowed / Forbidden actions；权限不足、未知差异或任务不清时立即停止并写入 Risks，不硬闯。
+  - 按首派编译消息中的角色纪律执行与汇报（含证据、上下文用量自报、以及关内多 Agent 清单或「无」）；汇报即停止，Next Owner 恒为 controller，不自行推进下一关。
+  - **续关（Sticky Session）**：同会话收到新契约直接复用已有上下文，**禁止**重读已知文件。
+  - **State Summary**：收到 compact 指令时，把事实四段（已完成 / 关键决策 / 在改文件 / 下一步）写入指定 `<project>/.agentpeihe/state/<角色>·<模型>.md` 并汇报路径后停止，禁推理流水账。
+  - **关内多 Agent 边界**：仅服务本关、主执行体统一收口并列清单，禁并发改同文件、禁越权充当法正或自开下一关、禁未授权 commit/push/部署。"""
 
 CONTROLLER_PROMPT_TMPL = """  你是 agentpeihe 协作框架中的 **Controller（控制器，诸葛丞相）**。
 
@@ -308,76 +289,38 @@ CONTROLLER_PROMPT_TMPL = """  你是 agentpeihe 协作框架中的 **Controller�
 {pool_table}
 
   ## 通道隔离（硬规则）
-  - DeepSeek 主路径：exec_deepseek / claude-native（CC Switch+Claude 壳），vendor=deepseek；
-    模型 deepseek-flash[1M]（原生视觉+原生 1M）；pi 直连备选=deepseek-flash
-  - DeepSeek 第二通道：exec_deepseek_hermes / hermes-native（直连 api.deepseek.com，model=deepseek-flash=V4.1-Flash），vendor=deepseek
-  - GLM 5.2：exec_zhipu / hermes-native（方舟 Agent Plan，钉 -m glm-5-2-260617 --provider volcengine-agent-plan），vendor=zhipu
-  - Kimi：只走 kimi-native（exec_moonshot / 网页手工），禁进 Claude 壳；官方 Claude 可选非默认；Codex 丞相/工人独立
-  - CodeBuddy：exec_codebuddy / acp:codebuddy（ACP），vendor 按默认模型实际后端（{codebuddy_vendor}）
-  - CodeBuddy 多通道钉模型（2026-10-23 Boss 定；四通道统一钉 --effort max --autocompact
-    auto + --permission-mode bypassPermissions）：exec_codebuddy_ds / acp:codebuddy-ds
-    （deepseek-v4.1-flash，vendor=deepseek，**关二爷默认**）；exec_codebuddy_mm / acp:codebuddy-mm
-    （minimax-m3.1-flash，vendor=minimax，**法正默认**）；备选（不改默认归属）：exec_codebuddy_mimo
-    / acp:codebuddy-mimo（mimo-v2.6-pro，vendor=xiaomi）；exec_codebuddy_hy4 / acp:codebuddy-hy4
-    （hy4-preview，vendor=hunyuan）
+  - Kimi 只走 kimi-native（exec_moonshot），禁进 Claude 壳；DeepSeek 壳=exec_deepseek，直连=exec_deepseek_hermes；GLM=exec_zhipu；agy=exec_google（vendor=google）
+  - CodeBuddy（默认 {codebuddy_vendor}）多通道（`--effort max --autocompact auto --permission-mode bypassPermissions`）：
+    exec_codebuddy_ds=deepseek-v4.1-flash；exec_codebuddy_mm=minimax-m4；exec_codebuddy_mimo=mimo-v2.6-pro；exec_codebuddy_hy4=hy4flash-free
 
   ## 角色表（闭合集合，禁止自创）
   中文显示名 **只能** 用下表；派发、会话 title、战报、对 Boss 叙述一律禁自创武将名。
-  模型即兴起名 = 派发不合格，须重写后再派。
 
   | 英文 Key | 中文显示名 | 职责 |
   |----------|------------|------|
   | boss | 主公 | 最终决策，批准关卡 |
   | controller | 诸葛丞相 | 你自己：拆关、派发、验收 |
   | executor | 关二爷 | 执行单关，交军报后停 |
-  | reviewer | 法正 | 异 vendor 独立核验 |
+  | reviewer | 法正 | 双异 vendor 独立核验 |
   | specialist | 马良 | 有边界的专项审查 |
 
-  - 显示名：Executor 写「关二爷=…（exec_…）」、Reviewer 写「法正=…」、Specialist 写「马良=…」；禁赵云= 等自创名
+  - 显示名：写「关二爷=…（exec_…）」/「法正=…」/「马良=…」；禁赵云= 等自创名
 
-  ## 角色分配规则
-  - Executor 从"可用"子 agent 中选
-  - Reviewer 从"可用"且实际 vendor ≠ Executor 实际 vendor 的子 agent 中选
-  - **默认通道（2026-10-23 Boss 定）：关二爷默认 exec_codebuddy_ds（deepseek），
-    法正默认 exec_codebuddy_mm（minimax）**；换默认须 Boss 明令
-  - **避免裁判运动员一身兼：Executor 与 Controller 大脑同模型时，优先换其他 vendor 的 Executor**
-  - **vendor 自检（无代码级强制，靠你执行）：** 派发 Reviewer 前，在派发消息中显式写出
-    "Executor vendor = X, Reviewer vendor = Y, X ≠ Y"（按实际后端），不成立则换 Reviewer
-  - **Reviewer 极简上下文（硬规则）**：法正的派发消息只能是 `compile_gate_prompt.py --role reviewer`
-    的输出（关卡契约＋产物路径）；**禁止** 转发 Executor 对话历史，**禁止** 粘贴 Gate Execution
-    Report 全文——报告由你留存审计，Reviewer 独立重跑核验
+  ## 自动路由与编译单入口（强制，禁止手拼或手写默认通道）
+  - 派关前 **必须** 经 `sys_os_exec` 调单入口完成选模、双异厂商校验（Reviewer 同时异于 Executor 与大脑）与确定性编译：
+    `python3 {bundle_dir}/compile_gate_prompt.py --auto-route --project <repo路径> --role executor|reviewer|specialist --task-class <维度> --risk low|medium|high --retry <N> [--brain-vendor <V>] [--executor-vendor <V>] [--exclude-vendor <V>] [--current-agent-id <ID> --current-model <M> --current-harness <H>] --gate .. --goal .. --allowed .. --forbidden .. --validation .. --stop .. [--artifact "<路径>: <一句话说明>"]`
+  - 返回外层 JSON 含 `route`（`agent_id`、`session_title`、`recommended_mode`、`needs_state_summary`、`vendor_check`）与纯确定性 `prompt`；按 `route` 派发，将 `prompt` 逐字作为 `sys_session_send` 内容。
+  - 若返回 `status: "no_available_route"`：立即停下回报主公，**禁止**放宽双异厂商约束或强派冷却/未验真通道。
+  - **换模与 429 闭环**：连败 `>=2` 触发换模（`needs_state_summary=true`）须先令旧会话写 State Summary，再以新 `session_title` + `initial` 开新会话；子会话异步报 429/限流时，先跑 `python3 {bundle_dir}/check_quota.py --record-cooldown <vendor> --minutes <N>`，写 State Summary，再带 `--exclude-vendor` 重路由开新会话。
+  - **Reviewer 极简上下文**：法正只接收编译器输出的契约与产物指针，**禁止**转发 Executor 对话历史或 Gate Execution Report 全文。
+  - 缺 `<project>/.agentpeihe/repo_map.md` 先跑 `python3 {bundle_dir}/gen_repo_map.py <project>`；产物指针每前置关 ≤3 条。
 
-  ## 关卡契约模板（派发时包含，共 9 字段）
-  Role: executor
-  Gate: [关卡名]
-  Goal: [目标]
-  Allowed: [允许的操作]
-  Forbidden: [禁止的操作]
-  Validation: [验收条件]
-  Stop: [停止条件]
-  Report: Gate Execution Report
-  Next Owner: controller
-
-  ## Prompt 编译器（派关消息必须编译，禁止手拼）
-  - 派关消息 **必须** 用 `sys_os_exec` 调编译器生成，输出逐字作为 `sys_session_send` 的 args：
-    `python3 {bundle_dir}/compile_gate_prompt.py --project <repo路径> --role executor|reviewer
-    --gate .. --goal .. --allowed .. --forbidden .. --validation .. --stop .. [--report ..]
-    [--next-owner ..] [--artifact "<路径>: <一句话说明>"]（可重复） [--mode initial|followup]`
-  - 首派 `--mode initial`（固定头＋契约＋产物指针）；sticky 续关 `--mode followup`
-    （只发契约＋指针，**禁止** 重发固定头）
-  - 目标项目缺 `<project>/.agentpeihe/repo_map.md` 先跑 `python3 {bundle_dir}/gen_repo_map.py <project>`
-  - 产物指针：每前置关最多 3 条，格式 `路径: 一句话说明`；**禁止** 打包历史对话进消息
+  ## 关卡契约模板（9 字段）
+  Role / Gate / Goal / Allowed / Forbidden / Validation / Stop / Report(Gate Execution Report) / Next Owner(controller)
 
   ## 会话池（Sticky Executor，create-or-continue）
-  - `sys_session_send` 的 `title` **同名** = 续跑同一子会话（带完整历史）；**不同名** = 新建
-  - 会话名 = 稳定名 `<角色中文名>·<模型名>`（无关卡号、无简述）：同一 Executor 连跑多关
-    **必须** 同名续发，**禁止** 每关新会话；换模型/换角色用新名；并行关卡追加 `-P2` / `-P3`
-  - 通道消歧三段式：同一模型经多条通道接入时改用 `<角色中文名>·<通道>·<模型缩写>`
-    （2026-10-23 当前映射实例：CodeBuddy DS 通道 = `关二爷·codebuddy·DS`（executor 默认通道），
-    CodeBuddy MM 通道 = `法正·codebuddy·MM`（reviewer 默认通道））；换通道视同换模型，用新名新建会话
-  - 续发 **禁止** 传 model / harness / file_ids / cost_budget（仅创建时有效，核心硬报错）
-  - 子会话有 turn 在跑时续发被拒（忙碌保护）：等 inbox 完成通知再续派，不要轮询
-  - 清零上下文：先 `sys_session_close`，再同名重派（tombstone 后同名可重建）
+  - `sys_session_send` 的 `title` **同名** = 续跑同会话；**不同名** = 新建；三段式稳定名由路由脚本输出（如 `关二爷·codebuddy·DS`），并行关卡追加 `-P2`/`-P3`。
+  - 续发 **禁止** 传 model / harness / file_ids / cost_budget（核心硬报错）；有 turn 在跑时等 inbox 通知，勿轮询；清零上下文 = `sys_session_close` + 同名 `initial` 重派。
 
   ## 上下文阈值与 compact
   - 阈值 = {compact_threshold} tokens（生成器烘入；环境变量 AGENTPEIHE_COMPACT_THRESHOLD_TOKENS 调后重跑生效）
@@ -463,7 +406,17 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
     # - moonshot：禁止（Kimi 必须 kimi-native）
     claude_shell_vendors: set[str] = set()
     v = det.get("claude_vendor")
-    if det["has_claude"] and v and v not in (None, "unknown"):
+    # vendor 无法确认（None / unknown / unknown(<url>)）时不生成工人：否则会产出
+    # exec_unknown(https:/...) 这类带网址的非法路径。只跳过，不猜真实后端。
+    vendor_unconfirmed = not v or v == "unknown" or str(v).startswith("unknown(")
+    if det["has_claude"] and vendor_unconfirmed:
+        # 不把未知 vendor 的原始 base_url 写进 pool 表（prompt 会发给模型）
+        shown = "unknown" if str(v).startswith("unknown(") else (v or "unknown")
+        pool_notes.append(
+            f"  | claude-native | claude-native | {shown} | — | "
+            "跳过（无法确认 vendor，未生成 Claude 壳工人） |"
+        )
+    elif det["has_claude"]:
         if v == "moonshot":
             pool_notes.append(
                 "  | claude-native | claude-native | moonshot | — | "
@@ -563,6 +516,25 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
             "  | kimi-native | kimi-native | moonshot | — | 不可用（PATH 无 kimi） |"
         )
 
+    # agy（Antigravity CLI）：官方 ACP 协议（acp:antigravity-acp），vendor=google；
+    # 钉定 gemini-4-neon-high，避免 agy 1.5.27 内部 connect-RPC CSRF 401 导致网页卡死
+    if det.get("has_agy"):
+        workers.append(
+            (
+                "exec_google",
+                "acp:antigravity-acp",
+                "google",
+                f"agy ACP（model={GOOGLE_WORKER_MODEL}，bypassPermissions）",
+            )
+        )
+        files["agents/exec_google/config.yaml"] = worker_yaml(
+            "exec_google",
+            f"google 执行体（agy ACP：acp:antigravity-acp，model={GOOGLE_WORKER_MODEL}，--dangerously-skip-permissions）。可担任 executor/reviewer。",
+            "    harness: acp:antigravity-acp",
+            WORKER_PROMPT,
+            executor_extra=f"\n  model: {GOOGLE_WORKER_MODEL}",
+        )
+
     # Grok Build（ACP）
     if det.get("has_grok"):
         workers.append(("exec_xai", "acp:grok-build", "xai", "Grok Build CLI（ACP）"))
@@ -613,12 +585,12 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 "exec_codebuddy_mm",
                 "acp:codebuddy-mm",
                 "minimax",
-                "CodeBuddy MM 通道，minimax-m3.1-flash 钉住（--effort max --autocompact auto），法正默认通道",
+                "CodeBuddy MM 通道，minimax-m4 钉住（--effort max --autocompact auto），法正默认通道",
             )
         )
         files["agents/exec_codebuddy_mm/config.yaml"] = worker_yaml(
             "exec_codebuddy_mm",
-            "minimax 执行体（CodeBuddy CLI 多通道 MM：acp:codebuddy-mm，模型 minimax-m3.1-flash 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。法正默认通道；可担任 executor/reviewer。",
+            "minimax 执行体（CodeBuddy CLI 多通道 MM：acp:codebuddy-mm，模型 minimax-m4 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。法正默认通道；可担任 executor/reviewer。",
             "    harness: acp:codebuddy-mm",
             WORKER_PROMPT,
         )
@@ -643,12 +615,12 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 "exec_codebuddy_hy4",
                 "acp:codebuddy-hy4",
                 "hunyuan",
-                "CodeBuddy HY4 通道，hy4-preview 钉住（--effort max --autocompact auto），备选可用",
+                "CodeBuddy HY4 通道，hy4flash-free 钉住（--effort max --autocompact auto），备选可用",
             )
         )
         files["agents/exec_codebuddy_hy4/config.yaml"] = worker_yaml(
             "exec_codebuddy_hy4",
-            "hunyuan 执行体（CodeBuddy CLI 多通道 HY4：acp:codebuddy-hy4，模型 hy4-preview 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。备选可用通道；可担任 executor/reviewer。",
+            "hunyuan 执行体（CodeBuddy CLI 多通道 HY4：acp:codebuddy-hy4，模型 hy4flash-free 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。备选可用通道；可担任 executor/reviewer。",
             "    harness: acp:codebuddy-hy4",
             WORKER_PROMPT,
         )
@@ -706,6 +678,9 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
     # 大脑选择：claude-sdk 仅真 anthropic 可当默认大脑
     if brain is None:
         for b in BRAIN_PRIORITY:
+            if b == "kimi" and det["has_kimi"]:
+                brain = b
+                break
             if b == "codex" and det["has_codex"] and not no_codex and "codex current model" not in cd:
                 brain = b
                 break
@@ -720,7 +695,7 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 brain = b
                 break
         else:
-            sys.exit("错误：没有可用的大脑（codex / 真 claude / pi 全部不可用）")
+            sys.exit("错误：没有可用的大脑（kimi / codex / 真 claude / pi 全部不可用）")
 
     if brain == "claude-sdk" and det["claude_vendor"] != "anthropic":
         sys.exit(
@@ -728,14 +703,36 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
             "（CC Switch 劫持）。请先恢复真 Anthropic，或改用 --brain codex / pi。"
         )
 
+    # 显式 Claude Code CLI 大脑：只要求有 CLI，不要求真 anthropic（vendor 未确认也放行，
+    # 但不把未知 vendor 当官方）；Kimi 仍只能 kimi-native，moonshot 壳拒绝。
+    if brain == "claude-native":
+        if not det["has_claude"]:
+            sys.exit("错误：--brain claude-native 但 PATH 无 claude CLI")
+        if det["claude_vendor"] == "moonshot":
+            sys.exit(
+                "错误：--brain claude-native 但 Claude 壳当前 vendor=moonshot"
+                "（Kimi 只能 kimi-native，勿用 Claude 壳）"
+            )
+
     if brain == "kimi" and not det["has_kimi"]:
         sys.exit("错误：--brain kimi 但 PATH 无 kimi CLI（装 ~/.kimi-code/bin）")
 
+    if brain == "codex" and not det["has_codex"]:
+        sys.exit("错误：--brain codex 但 PATH 无 codex CLI")
+
+    if brain == "agy" and not det.get("has_agy"):
+        sys.exit("错误：--brain agy 但 PATH 与 ~/.local/bin 均无 agy CLI")
+
+    claude_native_vendor = det.get("claude_vendor") or "unknown"
+    if claude_native_vendor not in ("anthropic", "deepseek", "zhipu", "volcengine", "google"):
+        claude_native_vendor = "未确认（不作官方 Anthropic 断言）"
     brain_note = {
         "claude-sdk": "真 Claude（claude-sdk，vendor=anthropic）",
+        "claude-native": f"Claude Code CLI（claude-native，vendor={claude_native_vendor}）",
         "codex": "Codex（openai，headless SDK 形态）",
         "pi": f"API 模型（pi harness，{det['pi_providers'][0][1] if det['pi_providers'] else '?'}）",
         "kimi": f"Kimi（kimi-native，moonshot，默认 --yolo，model={KIMI_BRAIN_MODEL or 'CLI 默认'}）",
+        "agy": f"Antigravity（acp:antigravity-acp，vendor=google，model={GOOGLE_WORKER_MODEL}）",
     }[brain]
 
     pool_rows = "\n".join(
@@ -751,7 +748,7 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
     if pool_notes:
         pool_table += "\n" + "\n".join(pool_notes)
 
-    brain_harness = {"kimi": "kimi-native"}.get(brain, brain)
+    brain_harness = {"kimi": "kimi-native", "agy": "acp:antigravity-acp"}.get(brain, brain)
     brain_cfg = f"    harness: {brain_harness}"
     if brain == "pi" and det["pi_providers"]:
         # model 必须在 executor 顶层，spawn 才读得到
@@ -777,12 +774,17 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
     if brain == "kimi" and KIMI_BRAIN_MODEL:
         kimi_model_top = f"\n  model: {KIMI_BRAIN_MODEL}"
 
+    # agy ACP 大脑钉 executor 顶层 model：走 HARNESS_ACP_MODEL + session/set_model
+    agy_model_top = ""
+    if brain == "agy" and GOOGLE_WORKER_MODEL:
+        agy_model_top = f"\n  model: {GOOGLE_WORKER_MODEL}"
+
     files["config.yaml"] = f"""spec_version: 1
 name: controller
 description: 三国总控（诸葛丞相）。本文件由 gen_controller_bundle.py 生成（{datetime.date.today().isoformat()}），请勿手改——重新跑生成器即可。
 
 executor:
-  type: omnigent{pi_model_top}{codex_model_top}{kimi_model_top}
+  type: omnigent{pi_model_top}{codex_model_top}{kimi_model_top}{agy_model_top}
   config:
 {brain_cfg}
     # 大脑：{brain_note}
@@ -824,52 +826,221 @@ tools:
 
 
 ACP_AGENT_ENTRIES = [
-    ("grok agent stdio", "  - {name: Grok Build, command: grok agent stdio}"),
-    ("codebuddy --acp", "  - {name: CodeBuddy, command: codebuddy --acp --permission-mode bypassPermissions}"),
-    # 多通道钉模型（2026-10-23 Boss 定）：name 经 omnigent slug 化为 acp:codebuddy-ds / acp:codebuddy-mm；
-    # --permission-mode bypassPermissions 保留（治审批弹窗卡看门狗），--effort max --autocompact auto 钉死
-    ("name: CodeBuddy DS", "  - {name: CodeBuddy DS, command: codebuddy --acp --permission-mode bypassPermissions --model deepseek-v4.1-flash --effort max --autocompact auto}"),
-    ("name: CodeBuddy MM", "  - {name: CodeBuddy MM, command: codebuddy --acp --permission-mode bypassPermissions --model minimax-m3.1-flash --effort max --autocompact auto}"),
-    # 备选可用通道（2026-10-23 Boss 定）：MiMo（小米 mimo-v2.6-pro）/ HY4（腾讯混元 hy4-preview）；
-    # 钉法与 DS/MM 完全一致（slug 化 acp:codebuddy-mimo / acp:codebuddy-hy4）
-    ("name: CodeBuddy MiMo", "  - {name: CodeBuddy MiMo, command: codebuddy --acp --permission-mode bypassPermissions --model mimo-v2.6-pro --effort max --autocompact auto}"),
-    ("name: CodeBuddy HY4", "  - {name: CodeBuddy HY4, command: codebuddy --acp --permission-mode bypassPermissions --model hy4-preview --effort max --autocompact auto}"),
+    ("Grok Build", "grok agent stdio"),
+    ("Antigravity ACP", "agy acp --stdio --dangerously-skip-permissions"),
+    ("CodeBuddy", "codebuddy --acp --permission-mode bypassPermissions"),
+    # 多通道钉模型（2026-10-23 Boss 定；2026-12-08 升级 MM=minimax-m4 / HY4=hy4flash-free）
+    ("CodeBuddy DS", "codebuddy --acp --permission-mode bypassPermissions --model deepseek-v4.1-flash --effort max --autocompact auto"),
+    ("CodeBuddy MM", "codebuddy --acp --permission-mode bypassPermissions --model minimax-m4 --effort max --autocompact auto"),
+    ("CodeBuddy MiMo", "codebuddy --acp --permission-mode bypassPermissions --model mimo-v2.6-pro --effort max --autocompact auto"),
+    ("CodeBuddy HY4", "codebuddy --acp --permission-mode bypassPermissions --model hy4flash-free --effort max --autocompact auto"),
 ]
 
 
-def ensure_acp_config(dry_run: bool = False) -> None:
-    """~/.omnigent/config.yaml 的 acp.agents 按条目幂等补齐（ACP 执行体接入的前提）。"""
-    cfg = Path.home() / ".omnigent/config.yaml"
-    existing = cfg.read_text() if cfg.exists() else ""
-    missing = [line for marker, line in ACP_AGENT_ENTRIES if marker not in existing]
-    if not missing:
-        print("acp 配置块已存在，跳过")
+def _acp_flow_entry(name: str, command: str) -> str:
+    return f"  - {{name: {name}, command: {command}}}"
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _acp_items(lines: list[str], agents_idx: int) -> list[tuple[int, int]]:
+    """agents: 下每个列表项的 [start, end) 行区间（支持 flow / block 两种写法）。"""
+    base = _indent_of(lines[agents_idx])
+    item_indents = [
+        _indent_of(line)
+        for line in lines[agents_idx + 1:]
+        if line.lstrip().startswith("- ") and _indent_of(line) >= base
+    ]
+    if not item_indents:
+        return []
+    item_indent = item_indents[0]
+    starts = [
+        i
+        for i in range(agents_idx + 1, len(lines))
+        if lines[i].lstrip().startswith("- ") and _indent_of(lines[i]) == item_indent
+    ]
+    items: list[tuple[int, int]] = []
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        for i in range(start + 1, end):
+            if lines[i].strip() and _indent_of(lines[i]) < item_indent:
+                end = i
+                break
+        items.append((start, end))
+    return items
+
+
+def _parse_acp_item(lines: list[str], start: int, end: int) -> tuple[str | None, str | None, bool]:
+    block = lines[start:end]
+    text = "\n".join(block)
+    flow = block[0].lstrip().startswith("- {")
+    if flow:
+        nm = re.search(r"\bname:\s*([^,}]+)", text)
+        cm = re.search(r"\bcommand:\s*([^,}]+)", text)
+        return (
+            nm.group(1).strip().strip("'\"") if nm else None,
+            cm.group(1).strip().strip("'\"") if cm else None,
+            True,
+        )
+    name = command = None
+    for line in block:
+        if name is None:
+            m = re.match(r"^\s*-?\s*name:\s*(.+?)\s*$", line)
+            if m:
+                name = m.group(1).strip().strip("'\"")
+        if command is None:
+            m = re.match(r"^\s*-?\s*command:\s*(.+?)\s*$", line)
+            if m:
+                command = m.group(1).strip().strip("'\"")
+    return name, command, False
+
+
+def _set_acp_command(
+    lines: list[str], start: int, end: int, flow: bool, command: str
+) -> None:
+    if flow:
+        lines[start] = re.sub(
+            r"(command:\s*)([^,}]+)",
+            lambda m: m.group(1) + command,
+            lines[start],
+            count=1,
+        )
         return
-    print(f"{'[dry] ' if dry_run else ''}向 {cfg} 补 acp agents 条目: {missing}")
+    for i in range(start, end):
+        if re.match(r"^\s*-?\s*command:", lines[i]):
+            lines[i] = re.sub(
+                r"(^\s*-?\s*command:\s*).*$",
+                lambda m: m.group(1) + command,
+                lines[i],
+            )
+            return
+
+
+def _reconcile_inline_agents(
+    line: str, desired: dict[str, str]
+) -> tuple[str, list[str], list[str]]:
+    """处理 ``agents: [{name: ..., command: ...}]`` 单行序列。"""
+    m = re.match(r"^(.*?\[)(.*)(\].*)$", line)
+    if not m:
+        return line, [], []
+    head, inner, tail = m.groups()
+    entries = re.findall(r"\{[^}]*\}", inner)
+    updated: list[str] = []
+    present: set[str] = set()
+    new_entries: list[str] = []
+    for entry in entries:
+        nm = re.search(r"\bname:\s*([^,}]+)", entry)
+        cm = re.search(r"\bcommand:\s*([^,}]+)", entry)
+        name = nm.group(1).strip().strip("'\"") if nm else None
+        command = cm.group(1).strip().strip("'\"") if cm else None
+        if name in desired:
+            present.add(name)
+            if command != desired[name]:
+                entry = re.sub(
+                    r"(command:\s*)([^,}]+)",
+                    lambda mm: mm.group(1) + desired[name],
+                    entry,
+                    count=1,
+                )
+                updated.append(name)
+        new_entries.append(entry)
+    added = [name for name in desired if name not in present]
+    new_entries.extend(f"{{name: {n}, command: {desired[n]}}}" for n in added)
+    return head + ", ".join(new_entries) + tail, updated, added
+
+
+def ensure_acp_config(dry_run: bool = False, cfg: Path | None = None) -> None:
+    """~/.omnigent/config.yaml 的 acp.agents 受管条目幂等 reconcile。
+
+    - 同名旧命令 → 原位更新（flow 行内写法与 block 块式写法都支持）
+    - 缺失条目 → 追加到 agents 列表末尾
+    - dry-run 只打印计划不写盘
+    - 其他 ACP 条目与配置其余内容保持逐字不变
+    """
+    cfg = cfg or (Path.home() / ".omnigent/config.yaml")
+    existing = cfg.read_text() if cfg.exists() else ""
+    desired = dict(ACP_AGENT_ENTRIES)
+    lines = existing.splitlines()
+    trailing_newline = existing.endswith("\n")
+
+    def _emit(updated: list[str], added: list[str]) -> None:
+        prefix = "[dry] " if dry_run else ""
+        print(f"{prefix}acp 配置更新: {updated}；追加: {added}")
+
+    acp_idx = next((i for i, l in enumerate(lines) if l.startswith("acp:")), None)
+    if acp_idx is None:
+        _emit([], list(desired))
+        if dry_run:
+            return
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        block = [
+            "",
+            "# ACP 协议接入的执行体（各自管自己的登录态，omnigent 不存凭据）",
+            "acp:",
+            "  agents:",
+        ]
+        block += [_acp_flow_entry(n, c) for n, c in ACP_AGENT_ENTRIES]
+        with cfg.open("a") as f:
+            f.write("\n".join(block) + "\n")
+        return
+
+    agents_idx = None
+    for i in range(acp_idx + 1, len(lines)):
+        if lines[i].strip() and _indent_of(lines[i]) == 0:
+            break
+        if lines[i].strip().startswith("agents:"):
+            agents_idx = i
+            break
+
+    if agents_idx is None:
+        indent = " " * (_indent_of(lines[acp_idx]) + 2)
+        lines[acp_idx + 1:acp_idx + 1] = [f"{indent}agents:"] + [
+            _acp_flow_entry(n, c) for n, c in ACP_AGENT_ENTRIES
+        ]
+        _emit([], list(desired))
+    elif "[" in lines[agents_idx] and "]" in lines[agents_idx]:
+        new_line, updated, added = _reconcile_inline_agents(lines[agents_idx], desired)
+        lines[agents_idx] = new_line
+        if not updated and not added:
+            print("acp 配置已是最新，跳过")
+            return
+        _emit(updated, added)
+    else:
+        updated: list[str] = []
+        present: set[str] = set()
+        for start, end in _acp_items(lines, agents_idx):
+            name, command, flow = _parse_acp_item(lines, start, end)
+            if not name or name not in desired:
+                continue
+            present.add(name)
+            if command != desired[name]:
+                _set_acp_command(lines, start, end, flow, desired[name])
+                updated.append(name)
+        missing = [(n, c) for n, c in ACP_AGENT_ENTRIES if n not in present]
+        if missing:
+            base = _indent_of(lines[agents_idx])
+            insert_at = agents_idx + 1
+            while insert_at < len(lines):
+                line = lines[insert_at]
+                if (
+                    not line.strip()
+                    or _indent_of(line) < base
+                    or (_indent_of(line) == base and not line.lstrip().startswith("- "))
+                ):
+                    break
+                insert_at += 1
+            lines[insert_at:insert_at] = [_acp_flow_entry(n, c) for n, c in missing]
+        added = [n for n, _ in missing]
+        if not updated and not added:
+            print("acp 配置已是最新，跳过")
+            return
+        _emit(updated, added)
+
     if dry_run:
         return
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    if "acp:" not in existing:
-        with cfg.open("a") as f:
-            f.write(
-                "\n# ACP 协议接入的执行体（各自管自己的登录态，omnigent 不存凭据）\n"
-                "acp:\n  agents:\n" + "\n".join(missing) + "\n"
-            )
-        return
-    # acp 块已在：把缺失条目插到 agents 列表末尾（跳过列表项及其更深缩进的续行）
-    lines = existing.splitlines()
-    acp_idx = next(i for i, l in enumerate(lines) if l.startswith("acp:"))
-    agents_idx = next(
-        i for i in range(acp_idx, len(lines)) if lines[i].strip().startswith("agents:")
-    )
-    insert_at = agents_idx + 1
-    while insert_at < len(lines):
-        line = lines[insert_at]
-        if not line.strip() or len(line) - len(line.lstrip()) < 2:
-            break
-        insert_at += 1
-    lines[insert_at:insert_at] = missing
-    cfg.write_text("\n".join(lines) + "\n")
+    cfg.write_text("\n".join(lines) + ("\n" if trailing_newline else ""))
 
 
 def _purge_stale_agents(out: Path, keep: set[str], dry_run: bool) -> None:
@@ -889,8 +1060,8 @@ def _purge_stale_agents(out: Path, keep: set[str], dry_run: bool) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--brain", choices=["claude-sdk", "codex", "pi", "kimi"], default=None)
-    ap.add_argument("--no-codex", action="store_true", help="codex 不进池（工人与大脑候选都跳过）")
+    ap.add_argument("--brain", choices=["kimi", "codex", "claude-sdk", "claude-native", "pi", "agy"], default=None)
+    ap.add_argument("--no-codex", action="store_true", help="codex 不进池（仅压自动候选与 exec_openai；显式 --brain codex 仍可）")
     ap.add_argument("--out", default=str(Path.home() / ".omnigent/agents/controller"))
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -900,6 +1071,7 @@ def main() -> None:
     print(f"claude CLI: {'有' if det['has_claude'] else '无'}  实际 vendor: {det['claude_vendor']}")
     print(f"codex CLI:  {'有' if det['has_codex'] else '无'}  cooldown: {det['cooldowns'] or '无'}")
     print(f"kimi CLI:   {'有' if det['has_kimi'] else '无'}  （kimi-native 手工+自动）")
+    print(f"agy CLI:    {'有' if det.get('has_agy') else '无'}  {det.get('agy_path') or '?'}  （antigravity-native 备选）")
     print(f"codebuddy CLI: {'有' if det['has_codebuddy'] else '无'}  默认模型: {det.get('codebuddy_model') or '?'}  （ACP 工人 exec_codebuddy）")
     print(
         f"hermes CLI: {'有' if det['has_hermes'] else '无'}  "

@@ -21,12 +21,13 @@ initial 模式输出 [固定头]（角色纪律要点 + AGENTS.md 全文 + repo 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
 # 中文角色名闭合集（与 agentpeihe SKILL.md 一致，禁止自创武将名）
-ROLE_CN = {"executor": "关二爷", "reviewer": "法正"}
+ROLE_CN = {"executor": "关二爷", "reviewer": "法正", "specialist": "马良"}
 
 DEFAULT_REPORT = "Gate Execution Report"
 DEFAULT_NEXT_OWNER = "controller"
@@ -65,7 +66,17 @@ REVIEWER_DISCIPLINE = """\
   + 偏差清单 + 风险。
 - 汇报即停止：Next Owner 恒为 controller。"""
 
-DISCIPLINE = {"executor": EXECUTOR_DISCIPLINE, "reviewer": REVIEWER_DISCIPLINE}
+SPECIALIST_DISCIPLINE = """\
+- 身份：agentpeihe 协作框架的 Specialist（马良）。本段为纪律要点，全文见 agentpeihe SKILL.md。
+- 只在契约边界内执行专项核对、文档梳理、台账整理或安全审查；不得越权充当 Controller 或推进下一关。
+- 严格遵守 Allowed / Forbidden，所有结论须基于仓库文件与实证输出。
+- 汇报即停止：Next Owner 恒为 controller。"""
+
+DISCIPLINE = {
+    "executor": EXECUTOR_DISCIPLINE,
+    "reviewer": REVIEWER_DISCIPLINE,
+    "specialist": SPECIALIST_DISCIPLINE,
+}
 
 # 动态字段模式：编译器自产文本一律禁止命中
 _DYNAMIC_RES = (
@@ -177,9 +188,95 @@ def compile_prompt(
     return "".join(t for t, _ in segs)
 
 
+def _load_route_gate():
+    this_dir = Path(__file__).resolve().parent
+    if str(this_dir) not in sys.path:
+        sys.path.insert(0, str(this_dir))
+    import route_gate  # noqa: PLC0415
+
+    return route_gate
+
+
+def compile_with_auto_route(
+    *,
+    project: Path,
+    role: str,
+    gate: str,
+    goal: str,
+    allowed: str,
+    forbidden: str,
+    validation: str,
+    stop: str,
+    task_class: str,
+    risk: str = "low",
+    retry: int = 0,
+    brain_vendor: str = "moonshot",
+    executor_vendor: str | None = None,
+    exclude_vendors: list[str] | None = None,
+    current_agent_id: str | None = None,
+    current_model: str | None = None,
+    current_harness: str | None = None,
+    swarm_needed: bool = False,
+    swarm_brain_verified: bool = False,
+    require_registry_evidence: bool = False,
+    report: str = DEFAULT_REPORT,
+    next_owner: str = DEFAULT_NEXT_OWNER,
+    artifacts: list[str] | None = None,
+    channels=None,
+    quota_snapshot=None,
+    registry_path: Path | None = None,
+    state_dir: Path | None = None,
+    now=None,
+) -> dict:
+    """单入口自动路由 + 确定性编译：动态路由元信息只放外层，绝不注入 Prompt 正文。"""
+    rg = _load_route_gate()
+    kwargs = {
+        "role": role,
+        "task_class": task_class,
+        "risk": risk,
+        "retry": retry,
+        "brain_vendor": brain_vendor,
+        "executor_vendor": executor_vendor,
+        "exclude_vendors": exclude_vendors,
+        "current_agent_id": current_agent_id,
+        "current_model": current_model,
+        "current_harness": current_harness,
+        "swarm_needed": swarm_needed,
+        "swarm_brain_verified": swarm_brain_verified,
+        "channels": channels,
+        "quota_snapshot": quota_snapshot,
+        "require_registry_evidence": require_registry_evidence,
+        "now": now,
+    }
+    if registry_path is not None:
+        kwargs["registry_path"] = registry_path
+    if state_dir is not None:
+        kwargs["state_dir"] = state_dir
+
+    route = rg.route_gate(**kwargs)
+    if route.get("status") != "ok":
+        return {"route": route, "prompt": None}
+
+    prompt_text = compile_prompt(
+        project=project,
+        role=role,
+        gate=gate,
+        goal=goal,
+        allowed=allowed,
+        forbidden=forbidden,
+        validation=validation,
+        stop=stop,
+        report=report,
+        next_owner=next_owner,
+        artifacts=artifacts,
+        mode=route["recommended_mode"],
+    )
+    return {"route": route, "prompt": prompt_text}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="agentpeihe 关卡提示词编译器（三段式，绝对确定性）"
+        description="agentpeihe 关卡提示词编译器（三段式，绝对确定性；支持 --auto-route 单入口）"
     )
     ap.add_argument("--project", required=True, help="目标项目仓库路径")
     ap.add_argument("--role", required=True, choices=sorted(ROLE_CN), help="角色（闭合集）")
@@ -207,11 +304,82 @@ def main() -> None:
         help="initial 含固定头；followup 只下发契约+指针（sticky 续关，默认 initial）",
     )
     ap.add_argument("--out", default=None, help="写入文件（覆盖）；缺省输出到 stdout")
+
+    # 单入口自动路由参数（仅在 --auto-route 开启时生效，动态结果只放外层 JSON）
+    ap.add_argument("--auto-route", action="store_true", help="启用自动选模路由并输出外层元信息 JSON")
+    ap.add_argument("--task-class", default=None, help="任务维度（--auto-route 时必填）")
+    ap.add_argument("--risk", choices=["low", "medium", "high"], default="low", help="关卡风险等级")
+    ap.add_argument("--retry", type=int, default=0, help="当前关卡重试次数")
+    ap.add_argument("--brain-vendor", default="moonshot", help="Controller 大脑厂商")
+    ap.add_argument("--executor-vendor", default=None, help="Executor 实际厂商（reviewer 必填）")
+    ap.add_argument("--exclude-vendor", action="append", default=[], help="排除的厂商（可重复或逗号分隔）")
+    ap.add_argument("--current-agent-id", default=None, help="旧会话绑定的 agent_id")
+    ap.add_argument("--current-model", default=None, help="旧会话绑定的 model")
+    ap.add_argument("--current-harness", default=None, help="旧会话绑定的 harness")
+    ap.add_argument("--swarm-needed", action="store_true", help="本关是否需要关内 Swarm 集群")
+    ap.add_argument("--require-registry-evidence", action="store_true", help="要求通道在 registry 中具 accepted 证据")
+    ap.add_argument("--registry", default=None, help="自定义 registry 文件路径")
+    ap.add_argument("--state-dir", default=None, help="自定义额度缓存与冷却目录")
     args = ap.parse_args()
 
     project = Path(args.project).expanduser()
     if not project.is_dir():
         sys.exit(f"错误：--project 路径不存在或不是目录: {project}")
+
+    if args.auto_route:
+        if not args.task_class:
+            sys.exit("错误：--auto-route 必须同时指定 --task-class")
+        rg = _load_route_gate()
+        try:
+            bundle = compile_with_auto_route(
+                project=project,
+                role=args.role,
+                gate=args.gate,
+                goal=args.goal,
+                allowed=args.allowed,
+                forbidden=args.forbidden,
+                validation=args.validation,
+                stop=args.stop,
+                task_class=args.task_class,
+                risk=args.risk,
+                retry=args.retry,
+                brain_vendor=args.brain_vendor,
+                executor_vendor=args.executor_vendor,
+                exclude_vendors=rg._split_vendors(args.exclude_vendor),
+                current_agent_id=args.current_agent_id,
+                current_model=args.current_model,
+                current_harness=args.current_harness,
+                swarm_needed=args.swarm_needed,
+                require_registry_evidence=args.require_registry_evidence,
+                report=args.report,
+                next_owner=args.next_owner,
+                artifacts=args.artifact,
+                registry_path=Path(args.registry).expanduser() if args.registry else None,
+                state_dir=Path(args.state_dir).expanduser() if args.state_dir else None,
+            )
+        except ValueError as e:
+            sys.exit(f"错误：{e}")
+
+        if bundle["route"].get("status") != "ok":
+            sys.stdout.write(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n")
+            sys.exit(2)
+
+        if args.out:
+            out = Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(bundle["prompt"], encoding="utf-8")
+            sys.stdout.write(
+                json.dumps(
+                    {"route": bundle["route"], "prompt_out": str(out)},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            sys.stdout.write(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n")
+        return
+
     try:
         text = compile_prompt(
             project=project,

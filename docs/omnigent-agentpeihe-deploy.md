@@ -303,7 +303,7 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 3. **prompt 尺寸硬门 ≤12KiB + 95% 预警**：claude-native 按会话解析后的 spec 把 instructions 注入 `--append-system-prompt`；子会话必须解析为自己的 sub-agent spec，不得回退成 controller 父 prompt。生成器在写盘前拒绝超过 12,288 UTF-8 字节的 controller prompt，超过 11,673B 打印消重预警（坑 35）——改 prompt 后第一发 claude-native 派单仍盯 runner 日志 `command too long`。
 
 **schema 硬约束（手改时必看，生成器已内置）：**
-- 大脑 harness 用非 native（claude-sdk / codex / pi），才能以本名进 Web UI"智能体"区（2026-08-04 起 kimi-native 大脑已完整可用，见 §4.3.2）
+- 大脑 harness：默认 kimi-native；agy 可选 antigravity-native（2026-12-08 入池）；claude-sdk / codex / pi 为 SDK 形态；native 大脑以本名进 Web UI"智能体"区（kimi-native 2026-08-04 起完整可用，见 §4.3.2）
 - pi 工人：`model` 和 `auth: {type: provider, name: <provider>}` 必须在 `executor` **顶层**——`executor.config` 是不透明兼容层，spawn 链路不读
 - gateway provider 的 key：`export OMNIGENT_RUNNER_ENV_PASSTHROUGH=<KEY名>`，否则 runner 进程拿不到（`env_passthrough` 是另一套，进子进程的，别搞混）
 - 子 agent 共用 `guardrails.blast_radius`（headless 无法回答审批，灾难性命令 deny、其余放行）
@@ -312,7 +312,7 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 
 | 通道 | 正确接法 | 禁止 |
 |------|----------|------|
-| 丞相 Controller | 优先级 codex → claude-sdk → pi；当前实例 pi（deepseek-flash）；codex 可用 `--no-codex` 压制 | 用 CC Switch 把大脑指到 Kimi |
+| 丞相 Controller | 优先级 kimi → codex → claude-sdk → pi；当前实例 kimi-native（K3.1 Pro）；显式 `--brain codex` 不受 `--no-codex` 压制；`--brain agy` → antigravity-native；`--brain claude-native` → Claude Code CLI（显式选择，不要求真 anthropic，vendor=moonshot 拒绝） | 用 CC Switch 把大脑指到 Kimi |
 | DeepSeek 工人 | **CC Switch + Claude Code 壳** → `exec_deepseek` + `claude-native`（借 Claude 底座） | 默认 **`deepseek-v4-flash-vision-exp[1M]`**（vision-exp 图片输入 + 1M 上下文，2026-09-09 起；pi 直连备选仍为无后缀稳定版 `deepseek-v4-flash`）；`~/.claude/settings.json` 的 `ANTHROPIC_MODEL` 须带 `[1M]`，否则 TUI 常显示 200k。勿再默认 pi 直连当主路径；勿与 Kimi 共用 Claude 壳 |
 | DeepSeek 工人（第二通道） | `exec_deepseek_hermes` + `hermes-native`（hermes CLI 直连 api.deepseek.com，model=`deepseek-v4-flash` 即官方 V4-Flash-0731，显示名 hermes-DeepSeekFlash（直连）） | 2026-09-09 起入池，与壳 exec_deepseek（vision-exp）异构并存；仅在 hermes 默认模型为 DeepSeek 时自动生成 |
 | Kimi 手工 | 网页选 Kimi 或 `omnigent-zh kimi` | 占 Claude / CC Switch |
@@ -321,9 +321,10 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 | 官方 Anthropic Claude | 可选；大概率不用 | — |
 | GLM 5.2 工人 | ~~`exec_zhipu` + `hermes-native`~~ **cooldown-until 2026-12-31（下架中）**：火山方舟 Agent Plan 2026-09-23 到期不续费，注册表冷却条目压住自动入池；恢复时删 cooldown 重跑生成器 | 冷却期勿手工派 exec_zhipu（额度已尽） |
 | CodeBuddy 工人 | `exec_codebuddy` + `acp:codebuddy`（`codebuddy --acp`，模型跟 CLI 全局默认——TUI `/model` 与 `codebuddy config set -g model <id>` 都会改写全局默认；切完须重跑生成器 + 重启，池表/vendor 才与实际一致） | 2026-09-24 起入池；vendor 按默认模型实际后端（生成器自动判定）；session/new 传 model 无效——要钉死单工人只能改 acp command 加 `--model <id>`（进程级，优先于全局默认）；2026-10-23 起保留为**手工位**（多通道落地后不再承担默认派发） |
-| CodeBuddy 多通道钉模型（2026-10-23 Boss 定） | `exec_codebuddy_ds` + `acp:codebuddy-ds`（钉 `deepseek-v4.1-flash`）/ `exec_codebuddy_mm` + `acp:codebuddy-mm`（钉 `minimax-m3.1-flash`）/ `exec_codebuddy_mimo` + `acp:codebuddy-mimo`（钉 `mimo-v2.6-pro`）/ `exec_codebuddy_hy4` + `acp:codebuddy-hy4`（钉 `hy4-preview`），acp command 均含 `--permission-mode bypassPermissions --effort max --autocompact auto`（最高思考档 + 跟随模型完整窗口的最高上下文）；`~/.omnigent/config.yaml` 的 acp.agents 多 name 条目（name 自动 slug 化为 harness） | vendor 分别 deepseek / minimax / xiaomi / hunyuan（钉死，无需 sniff）；**关二爷默认通道 = DS，法正默认通道 = MM**；MiMo / HY4 备选可用（换默认须 Boss 明令）；CLI 双开 + omnigent 端到端派发冒烟均 PASS（进程 argv 与钉定一致、自报模型正确、并发共享 `~/.codebuddy` 无冲突） |
+| CodeBuddy 多通道钉模型（2026-10-23 Boss 定） | `exec_codebuddy_ds` + `acp:codebuddy-ds`（钉 `deepseek-v4.1-flash`）/ `exec_codebuddy_mm` + `acp:codebuddy-mm`（钉 `minimax-m4`）/ `exec_codebuddy_mimo` + `acp:codebuddy-mimo`（钉 `mimo-v2.6-pro`）/ `exec_codebuddy_hy4` + `acp:codebuddy-hy4`（钉 `hy4flash-free`），acp command 均含 `--permission-mode bypassPermissions --effort max --autocompact auto`（最高思考档 + 跟随模型完整窗口的最高上下文）；`~/.omnigent/config.yaml` 的 acp.agents 多 name 条目（name 自动 slug 化为 harness） | vendor 分别 deepseek / minimax / xiaomi / hunyuan（钉死，无需 sniff）；**关二爷默认通道 = DS，法正默认通道 = MM**；MiMo / HY4 备选可用（换默认须 Boss 明令）；CLI 双开 + omnigent 端到端派发冒烟均 PASS（进程 argv 与钉定一致、自报模型正确、并发共享 `~/.codebuddy` 无冲突） |
+| agy 工人（2026-12-08 入池） | `exec_google` + `antigravity-native`（agy CLI，模型跟 agy 默认，`permission_mode: bypassPermissions`） | vendor=google；备选可用；agy 未登录时先请 Boss 手工登录，不自动开 OAuth；`~/.omnigent/config.yaml` 无需 ACP 条目 |
 
-换池：`python3 agentpeihe/gen_controller_bundle.py [--brain pi] [--no-codex]`，然后带 `--agent` 重启 server 重注册。
+换池：`python3 agentpeihe/gen_controller_bundle.py [--brain kimi|codex|claude-native|agy] [--no-codex]`，然后带 `--agent` 重启 server 重注册。
 
 > CC Switch 的后端由 `~/.claude/settings.json` 的 `ANTHROPIC_BASE_URL` 决定，生成器会嗅探并按真实 vendor 配池。注意 shell 级的 `ANTHROPIC_*` export 会**盖过** settings.json——交互 shell 里残留的 export 必须先 `unset`（或像本机 zshrc 那样只放在函数级 launcher 里）。
 
@@ -332,7 +333,7 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 丞相大脑可直接挂 kimi-native（网页：智能体=丞相，执行器=Kimi），与 codex/claude 大脑能力对齐：
 
 - **角色注入**：agent instructions 写入会话级 `$KIMI_CODE_HOME/AGENTS.md`（读全局合并、只写会话 home，全局与 workspace 零污染）。grok 工人走 `--agent-profile`、hermes 工人走 per-session `HERMES_HOME/SOUL.md`，同日接通。
-- **调度通道**：spec 含 `tools.agents`/`spawn` 的 kimi 会话在 launch 前自动起 serve-mcp relay，会话级 `mcp.json` 挂 `mcp__omnigent__*` 工具——丞相可 `sys_session_send` 派全部 exec_* 工人（当前：DeepSeek×2/Grok/Kimi/CodeBuddy×5——codebuddy 含跟全局默认的手工位 + ds/mm/mimo/hy4 四条钉模型通道），子会话按阵容可见性命名挂侧栏。relay 失败时兜底自动开 kimi swarm 模式（内置 AgentSwarm，同 vendor）。kimi 原生 Agent/AgentSwarm 子代理流程不受影响。
+- **调度通道**：spec 含 `tools.agents`/`spawn` 的 kimi 会话在 launch 前自动起 serve-mcp relay，会话级 `mcp.json` 挂 `mcp__omnigent__*` 工具——丞相可 `sys_session_send` 派全部 exec_* 工人（当前：DeepSeek×2/Grok/Kimi/CodeBuddy×5/agy——codebuddy 含跟全局默认的手工位 + ds/mm/mimo/hy4 四条钉模型通道），子会话按阵容可见性命名挂侧栏。relay 失败时兜底自动开 kimi swarm 模式（内置 AgentSwarm，同 vendor）。kimi 原生 Agent/AgentSwarm 子代理流程不受影响。
 - **唤醒链**：新增 kimi idle poster（`kimi_native_status`），子代理完成自动唤醒丞相验收；同 workdir 父子会话的 forwarder wire 锁定已修（按 createdAt 就近匹配）。
 - **前提**：kimi 侧走 yolo（全局默认或 `--yolo`），MCP 工具免审批实测通过；非 yolo 模式的审批行为未测。
 

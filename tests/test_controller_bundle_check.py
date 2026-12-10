@@ -292,6 +292,34 @@ class MainTest(DeployedMixin, unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("结论: 一致", out)
 
+    def test_main_agy_brain_accepted(self):
+        plan = self._plan()
+        fake = _fake_gen(plan)
+        orig = cbc.load_generator
+        cbc.load_generator = lambda: fake
+        try:
+            code, out, err = _capture(
+                cbc.main, ["--deployed", str(self.deployed), "--brain", "agy"]
+            )
+        finally:
+            cbc.load_generator = orig
+        self.assertEqual(code, 1, err)  # 空目录 → 全缺失
+        self.assertIn("大脑: agy", out)
+
+    def test_main_claude_native_brain_accepted(self):
+        plan = self._plan()
+        fake = _fake_gen(plan)
+        orig = cbc.load_generator
+        cbc.load_generator = lambda: fake
+        try:
+            code, out, err = _capture(
+                cbc.main, ["--deployed", str(self.deployed), "--brain", "claude-native"]
+            )
+        finally:
+            cbc.load_generator = orig
+        self.assertEqual(code, 1, err)  # 空目录 → 全缺失
+        self.assertIn("大脑: claude-native", out)
+
     def test_main_bad_brain_exits_2(self):
         with self.assertRaises(SystemExit) as cm:
             _capture(cbc.main, ["--brain", "bogus"])

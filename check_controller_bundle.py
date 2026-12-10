@@ -9,7 +9,7 @@
 退出码: 0 = 一致；1 = 漂移；2 = 输入或运行错误（argparse 用法错误同为 2）。
 
 用法:
-  python3 check_controller_bundle.py [--brain claude-sdk|codex|pi|kimi] [--no-codex] [--deployed PATH]
+  python3 check_controller_bundle.py [--brain kimi|codex|claude-sdk|claude-native|pi|agy] [--no-codex] [--deployed PATH]
 """
 from __future__ import annotations
 
@@ -148,8 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="只读对账：gen_controller_bundle.py 生成计划 vs 已部署 bundle"
     )
-    ap.add_argument("--brain", choices=["claude-sdk", "codex", "pi", "kimi"], default=None)
-    ap.add_argument("--no-codex", action="store_true", help="codex 不进池（与生成器同义）")
+    ap.add_argument("--brain", choices=["kimi", "codex", "claude-sdk", "claude-native", "pi", "agy"], default=None)
+    ap.add_argument("--no-codex", action="store_true", help="codex 不进池（仅压自动候选与 exec_openai；与生成器同义）")
     ap.add_argument(
         "--deployed",
         default=None,
