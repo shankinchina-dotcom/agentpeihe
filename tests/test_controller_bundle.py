@@ -217,21 +217,30 @@ class AgyWorkerTest(unittest.TestCase):
 
 
 class CodeBuddyPinTest(unittest.TestCase):
-    def test_mm_and_hy4_pins_updated_everywhere(self):
-        files, _workers, brain, _notes = gcb.build(dict(CB_DET), None)
+    def test_mm_glm_and_hy4_pins_updated_everywhere(self):
+        files, workers, brain, _notes = gcb.build(dict(CB_DET), None)
         self.assertEqual(brain, "kimi")
+        self.assertIn("exec_codebuddy_glm", workers)
+        self.assertNotIn("exec_codebuddy_mimo", workers)
         mm = files["agents/exec_codebuddy_mm/config.yaml"]
+        glm = files["agents/exec_codebuddy_glm/config.yaml"]
         hy4 = files["agents/exec_codebuddy_hy4/config.yaml"]
         self.assertIn("minimax-m4", mm)
         self.assertNotIn("minimax-m3.1-flash", mm)
+        self.assertIn("glm-5.4", glm)
+        self.assertIn("harness: acp:codebuddy-glm", glm)
         self.assertIn("hy4flash-free", hy4)
         self.assertNotIn("hy4-preview", hy4)
         acp = dict(gcb.ACP_AGENT_ENTRIES)
         self.assertIn("--model minimax-m4 ", acp["CodeBuddy MM"])
+        self.assertIn("--model glm-5.4 ", acp["CodeBuddy GLM"])
+        self.assertNotIn("CodeBuddy MiMo", acp)
         self.assertIn("--model hy4flash-free ", acp["CodeBuddy HY4"])
         controller = files["config.yaml"]
         self.assertIn("minimax-m4", controller)
+        self.assertIn("glm-5.4", controller)
         self.assertIn("hy4flash-free", controller)
+        self.assertNotIn("mimo-v2.6-pro", controller)
         self.assertNotIn("minimax-m3.1-flash", controller)
         self.assertNotIn("hy4-preview", controller)
 
@@ -280,16 +289,24 @@ def _run_acp(content: str, tmpdir: str, dry_run: bool = False):
 
 
 class AcpReconcileTest(unittest.TestCase):
-    def test_block_updates_same_name_and_preserves_rest(self):
+    def test_block_updates_same_name_prunes_mimo_and_preserves_rest(self):
         with tempfile.TemporaryDirectory() as d:
             path, out = _run_acp(BLOCK_ACP, d)
             text = path.read_text(encoding="utf-8")
-            self.assertIn("更新: ['CodeBuddy MM', 'CodeBuddy HY4']", out)
-            self.assertIn("追加: []", out)
+            self.assertIn("更新: ['CodeBuddy DS', 'CodeBuddy MM', 'CodeBuddy HY4']", out)
+            self.assertIn("追加: ['CodeBuddy GLM']", out)
+            self.assertIn("移除: ['CodeBuddy MiMo']", out)
+            self.assertNotIn("CodeBuddy MiMo", text)
+            self.assertNotIn("mimo-v2.6-pro", text)
             self.assertNotIn("minimax-m3.1-flash", text)
             self.assertNotIn("hy4-preview", text)
-            self.assertIn("--model minimax-m4 ", text)
-            self.assertIn("--model hy4flash-free ", text)
+            self.assertIn("--model deepseek-v4.1-flash --context-window 1m --effort max --autocompact auto", text)
+            self.assertIn("--model minimax-m4 --context-window 1m --effort max --autocompact auto", text)
+            self.assertIn("--model glm-5.4 --context-window 1m --effort max --autocompact auto", text)
+            self.assertIn(
+                "--model hy4flash-free --context-window 960k --effort high --autocompact auto",
+                text,
+            )
             self.assertIn("# top\n", text)
             self.assertIn("  - command: grok agent stdio\n    name: Grok Build\n", text)
             self.assertIn("host:\n  port: 6767\n", text)

@@ -416,23 +416,23 @@ class RouteGateTest(unittest.TestCase):
         self.assertEqual(res["recommended_mode"], "initial")
         self.assertFalse(res["needs_state_summary"])
 
-    def test_frontend_glm_gated_before_g0_and_enabled_after_g0(self):
-        # G0 默认未验真 GLM → 降级 DS
+    def test_frontend_glm_enabled_by_default_and_gated_when_disabled(self):
+        # 显式关闭 GLM 验真门禁 → 降级 DS
         r1 = rg.route_gate(
             role="executor",
             task_class="frontend-ui",
             risk="low",
+            channels=_channels(exec_codebuddy_glm=False),
             quota_snapshot=_snap(codebuddy="ok"),
             registry_path=None,
         )
         self.assertEqual(r1["agent_id"], "exec_codebuddy_ds")
 
-        # GLM 验真开启后 → 命中 GLM
+        # 默认已启用 GLM → 命中 GLM
         r2 = rg.route_gate(
             role="executor",
             task_class="frontend-ui",
             risk="low",
-            channels=_channels(exec_codebuddy_glm=True),
             quota_snapshot=_snap(codebuddy="ok"),
             registry_path=None,
         )
@@ -444,7 +444,6 @@ class RouteGateTest(unittest.TestCase):
             role="executor",
             task_class="frontend-ui",
             risk="medium",
-            channels=_channels(exec_codebuddy_glm=True),
             quota_snapshot=_snap(codebuddy="low", credits=800),
             registry_path=None,
         )

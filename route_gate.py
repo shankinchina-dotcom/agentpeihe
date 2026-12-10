@@ -5,8 +5,8 @@
 `compile_gate_prompt.py --auto-route` 单入口调用。
 
 核心约束（严格对齐 SMART_ROUTING_AND_QUOTA_PROPOSAL.md 与 G0 准入矩阵）：
-  1. 先验真再入池：未通过实机验真的通道（GLM-5.4 / Grok / Codex）默认禁用；
-     exec_google（gemini-4-neon-high）已通过 G0+G3 实机只读复核验真并启用。
+  1. 先验真再入池：未通过实机验真的通道（Grok）默认禁用；
+     exec_google（gemini-4-neon-high）、exec_codebuddy_glm（glm-5.4）与 exec_openai（gpt-6.1-sol）已启用入池。
   2. 硬过滤顺序：未验真 / pending_membership / registry 冷却 / 分钟级冷却 / --exclude-vendor。
   3. 双异厂商 Reviewer：必须同时满足 vendor != executor_vendor 且 vendor != brain_vendor；
      无合法第三厂商时明确返回 status="no_available_route"，绝不放宽约束。
@@ -106,7 +106,7 @@ def default_channels() -> dict[str, ChannelSpec]:
             verified=True,
             registry_keywords=("hy4flash-free", "exec_codebuddy_hy4"),
         ),
-        # G0：CLI 列表有 glm-5.4，未做付费 ACP 活体测试 → 默认关闭
+        # CodeBuddy GLM-5.4 通道（2026-12-10 Boss 指定替代 MiMo 入池）
         "exec_codebuddy_glm": ChannelSpec(
             agent_id="exec_codebuddy_glm",
             model="glm-5.4",
@@ -115,7 +115,7 @@ def default_channels() -> dict[str, ChannelSpec]:
             pool="codebuddy",
             tier="high_cost",
             title_seg="codebuddy·GLM",
-            verified=False,
+            verified=True,
             registry_keywords=("glm 5.4", "glm-5.4", "exec_codebuddy_glm"),
         ),
         # G0+G3：agy 会员、usage 探针及 gemini-4-neon-high 实机只读复核会话已验真通过；
@@ -154,17 +154,17 @@ def default_channels() -> dict[str, ChannelSpec]:
             verified=False,
             registry_keywords=("grok 4.7", "grok-4.7", "exec_xai"),
         ),
-        # G0：二进制缺失损坏，未部署 → 默认关闭
+        # 2026-12-10 Boss 启用：本机 codex-cli 0.175.0 已登录，钉 GPT-6.1 Sol（1M）
         "exec_openai": ChannelSpec(
             agent_id="exec_openai",
-            model="gpt-5.6-luna",
+            model="gpt-6.1-sol",
             harness="codex",
             vendor="openai",
             pool="openai",
             tier="standard",
-            title_seg="codex·5.6",
-            verified=False,
-            registry_keywords=("codex", "gpt-5.6", "exec_openai"),
+            title_seg="codex·6.1",
+            verified=True,
+            registry_keywords=("codex", "gpt-6.1-sol", "gpt-6.1", "exec_openai"),
         ),
     }
 

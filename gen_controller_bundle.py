@@ -35,7 +35,7 @@
     minimax-m4 + --effort max --autocompact auto，
     均保留 --permission-mode bypassPermissions；exec_codebuddy_ds=关二爷默认通道，
     exec_codebuddy_mm=法正默认通道；
-    另有 CodeBuddy MiMo（acp:codebuddy-mimo，钉 mimo-v2.6-pro）/ CodeBuddy HY4
+    另有 CodeBuddy GLM（acp:codebuddy-glm，钉 glm-5.4）/ CodeBuddy HY4
     （acp:codebuddy-hy4，钉 hy4flash-free）两条备选可用通道，同样钉
     --effort max --autocompact auto + --permission-mode bypassPermissions，不改变默认归属
   - agy（Antigravity CLI）：--brain agy → antigravity-native；exec_google 工人 vendor=google，
@@ -71,8 +71,8 @@ PI_PROVIDERS = [
 BRAIN_PRIORITY = ["kimi", "codex", "claude-sdk", "pi"]
 
 # 池子默认 pin 的 Codex 模型（None = 跟 codex CLI 默认走）
-# 2026-10-23 实测：ChatGPT 账号 headless 仅 gpt-5.6-luna 可用（gpt-5.4-mini/gpt-5.6-sol 均被服务端拒绝）
-CODEX_WORKER_MODEL = "gpt-5.6-luna"
+# 2026-12-10 Boss 定：Codex 仅保留 GPT-6.1 Sol（1M 上下文）
+CODEX_WORKER_MODEL = "gpt-6.1-sol"
 
 # kimi 大脑 pin 的模型别名（~/.kimi-code/config.toml 的 [models] 键；None = 跟 CLI default_model 走）
 # 2026-10-26 Boss：丞相大脑上 K3.1 Pro（1M 上下文，thinking-only low/high/max）
@@ -291,7 +291,7 @@ CONTROLLER_PROMPT_TMPL = """  你是 agentpeihe 协作框架中的 **Controller�
   ## 通道隔离（硬规则）
   - Kimi 只走 kimi-native（exec_moonshot），禁进 Claude 壳；DeepSeek 壳=exec_deepseek，直连=exec_deepseek_hermes；GLM=exec_zhipu；agy=exec_google（vendor=google）
   - CodeBuddy（默认 {codebuddy_vendor}）多通道（`--effort max --autocompact auto --permission-mode bypassPermissions`）：
-    exec_codebuddy_ds=deepseek-v4.1-flash；exec_codebuddy_mm=minimax-m4；exec_codebuddy_mimo=mimo-v2.6-pro；exec_codebuddy_hy4=hy4flash-free
+    exec_codebuddy_ds=deepseek-v4.1-flash；exec_codebuddy_mm=minimax-m4；exec_codebuddy_glm=glm-5.4；exec_codebuddy_hy4=hy4flash-free
 
   ## 角色表（闭合集合，禁止自创）
   中文显示名 **只能** 用下表；派发、会话 title、战报、对 Boss 叙述一律禁自创武将名。
@@ -502,14 +502,21 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
     # Omnigent 默认给 kimi-native 加 --yolo，可被 Controller 自动派活；
     # 手工用：网页选 Kimi 或 `omnigent-zh kimi`（同一 CLI，不占 Claude）。
     if det["has_kimi"]:
+        kimi_worker_extra = f"\n  model: {KIMI_BRAIN_MODEL}" if KIMI_BRAIN_MODEL else ""
+        kimi_worker_note = (
+            f"Kimi Code CLI --yolo（model={KIMI_BRAIN_MODEL}，effort=max，1M 上下文，会话级隔离）"
+            if KIMI_BRAIN_MODEL
+            else "Kimi Code CLI --yolo"
+        )
         workers.append(
-            ("exec_moonshot", "kimi-native", "moonshot", "Kimi Code CLI --yolo")
+            ("exec_moonshot", "kimi-native", "moonshot", kimi_worker_note)
         )
         files["agents/exec_moonshot/config.yaml"] = worker_yaml(
             "exec_moonshot",
-            "moonshot 执行体（kimi-native，Kimi Code CLI）。可担任 executor/reviewer；也可网页手工开 Kimi 会话。",
+            f"moonshot 执行体（kimi-native，{kimi_worker_note}）。可担任 executor/reviewer；也可网页手工开 Kimi 会话。",
             "    harness: kimi-native",
             WORKER_PROMPT,
+            executor_extra=kimi_worker_extra,
         )
     else:
         pool_notes.append(
@@ -571,12 +578,12 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 "exec_codebuddy_ds",
                 "acp:codebuddy-ds",
                 "deepseek",
-                "CodeBuddy DS 通道，deepseek-v4.1-flash 钉住（--effort max --autocompact auto），关二爷默认通道",
+                "CodeBuddy DS 通道，deepseek-v4.1-flash 钉住（--context-window 1m --effort max --autocompact auto），关二爷默认通道",
             )
         )
         files["agents/exec_codebuddy_ds/config.yaml"] = worker_yaml(
             "exec_codebuddy_ds",
-            "deepseek 执行体（CodeBuddy CLI 多通道 DS：acp:codebuddy-ds，模型 deepseek-v4.1-flash 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。关二爷默认通道；可担任 executor/reviewer。",
+            "deepseek 执行体（CodeBuddy CLI 多通道 DS：acp:codebuddy-ds，模型 deepseek-v4.1-flash 钉住，--context-window 1m --effort max --autocompact auto，含 --permission-mode bypassPermissions）。关二爷默认通道；可担任 executor/reviewer。",
             "    harness: acp:codebuddy-ds",
             WORKER_PROMPT,
         )
@@ -585,29 +592,29 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 "exec_codebuddy_mm",
                 "acp:codebuddy-mm",
                 "minimax",
-                "CodeBuddy MM 通道，minimax-m4 钉住（--effort max --autocompact auto），法正默认通道",
+                "CodeBuddy MM 通道，minimax-m4 钉住（--context-window 1m --effort max --autocompact auto），法正默认通道",
             )
         )
         files["agents/exec_codebuddy_mm/config.yaml"] = worker_yaml(
             "exec_codebuddy_mm",
-            "minimax 执行体（CodeBuddy CLI 多通道 MM：acp:codebuddy-mm，模型 minimax-m4 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。法正默认通道；可担任 executor/reviewer。",
+            "minimax 执行体（CodeBuddy CLI 多通道 MM：acp:codebuddy-mm，模型 minimax-m4 钉住，--context-window 1m --effort max --autocompact auto，含 --permission-mode bypassPermissions）。法正默认通道；可担任 executor/reviewer。",
             "    harness: acp:codebuddy-mm",
             WORKER_PROMPT,
         )
-        # CodeBuddy 备选通道（2026-10-23 Boss 定）：MiMo（小米）/ HY4（腾讯混元）钉模型，
+        # CodeBuddy 备选通道（2026-12-10 Boss 定）：GLM-5.4（智谱）/ HY4（腾讯混元）钉模型，
         # 备选可用，不改变关二爷/法正默认通道归属
         workers.append(
             (
-                "exec_codebuddy_mimo",
-                "acp:codebuddy-mimo",
-                "xiaomi",
-                "CodeBuddy MiMo 通道，mimo-v2.6-pro 钉住（--effort max --autocompact auto），备选可用",
+                "exec_codebuddy_glm",
+                "acp:codebuddy-glm",
+                "zhipu",
+                "CodeBuddy GLM 通道，glm-5.4 钉住（--context-window 1m --effort max --autocompact auto），前端/备选可用",
             )
         )
-        files["agents/exec_codebuddy_mimo/config.yaml"] = worker_yaml(
-            "exec_codebuddy_mimo",
-            "xiaomi 执行体（CodeBuddy CLI 多通道 MiMo：acp:codebuddy-mimo，模型 mimo-v2.6-pro 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。备选可用通道；可担任 executor/reviewer。",
-            "    harness: acp:codebuddy-mimo",
+        files["agents/exec_codebuddy_glm/config.yaml"] = worker_yaml(
+            "exec_codebuddy_glm",
+            "zhipu 执行体（CodeBuddy CLI 多通道 GLM：acp:codebuddy-glm，模型 glm-5.4 钉住，--context-window 1m --effort max --autocompact auto，含 --permission-mode bypassPermissions）。前端/备选可用通道；可担任 executor/reviewer。",
+            "    harness: acp:codebuddy-glm",
             WORKER_PROMPT,
         )
         workers.append(
@@ -615,12 +622,12 @@ def build(det: dict, brain: str | None, no_codex: bool = False) -> tuple[dict[st
                 "exec_codebuddy_hy4",
                 "acp:codebuddy-hy4",
                 "hunyuan",
-                "CodeBuddy HY4 通道，hy4flash-free 钉住（--effort max --autocompact auto），备选可用",
+                "CodeBuddy HY4 Flash 通道，hy4flash-free 免费钉住（--context-window 960k --effort high --autocompact auto），备选可用",
             )
         )
         files["agents/exec_codebuddy_hy4/config.yaml"] = worker_yaml(
             "exec_codebuddy_hy4",
-            "hunyuan 执行体（CodeBuddy CLI 多通道 HY4：acp:codebuddy-hy4，模型 hy4flash-free 钉住，--effort max --autocompact auto，含 --permission-mode bypassPermissions）。备选可用通道；可担任 executor/reviewer。",
+            "hunyuan 执行体（CodeBuddy CLI 多通道 HY4 Flash：acp:codebuddy-hy4，免费模型 hy4flash-free 钉住，--context-window 960k --effort high --autocompact auto，含 --permission-mode bypassPermissions）。备选可用通道；可担任 executor/reviewer。",
             "    harness: acp:codebuddy-hy4",
             WORKER_PROMPT,
         )
@@ -829,12 +836,15 @@ ACP_AGENT_ENTRIES = [
     ("Grok Build", "grok agent stdio"),
     ("Antigravity ACP", "agy acp --stdio --dangerously-skip-permissions"),
     ("CodeBuddy", "codebuddy --acp --permission-mode bypassPermissions"),
-    # 多通道钉模型（2026-10-23 Boss 定；2026-12-08 升级 MM=minimax-m4 / HY4=hy4flash-free）
-    ("CodeBuddy DS", "codebuddy --acp --permission-mode bypassPermissions --model deepseek-v4.1-flash --effort max --autocompact auto"),
-    ("CodeBuddy MM", "codebuddy --acp --permission-mode bypassPermissions --model minimax-m4 --effort max --autocompact auto"),
-    ("CodeBuddy MiMo", "codebuddy --acp --permission-mode bypassPermissions --model mimo-v2.6-pro --effort max --autocompact auto"),
-    ("CodeBuddy HY4", "codebuddy --acp --permission-mode bypassPermissions --model hy4flash-free --effort max --autocompact auto"),
+    # 多通道钉模型（2026-10-23 Boss 定；2026-12-08 升级 MM/HY4；2026-12-10 替换 MiMo -> GLM-5.4 并钉 1M 上下文 + 极致思考）
+    ("CodeBuddy DS", "codebuddy --acp --permission-mode bypassPermissions --model deepseek-v4.1-flash --context-window 1m --effort max --autocompact auto"),
+    ("CodeBuddy MM", "codebuddy --acp --permission-mode bypassPermissions --model minimax-m4 --context-window 1m --effort max --autocompact auto"),
+    ("CodeBuddy GLM", "codebuddy --acp --permission-mode bypassPermissions --model glm-5.4 --context-window 1m --effort max --autocompact auto"),
+    ("CodeBuddy HY4", "codebuddy --acp --permission-mode bypassPermissions --model hy4flash-free --context-window 960k --effort high --autocompact auto"),
 ]
+
+# 已下线/被替代的旧 ACP 条目名：reconcile 时自动从 ~/.omnigent/config.yaml 移除
+OBSOLETE_ACP_AGENT_NAMES = frozenset({"CodeBuddy MiMo"})
 
 
 def _acp_flow_entry(name: str, command: str) -> str:
@@ -920,14 +930,15 @@ def _set_acp_command(
 
 def _reconcile_inline_agents(
     line: str, desired: dict[str, str]
-) -> tuple[str, list[str], list[str]]:
+) -> tuple[str, list[str], list[str], list[str]]:
     """处理 ``agents: [{name: ..., command: ...}]`` 单行序列。"""
     m = re.match(r"^(.*?\[)(.*)(\].*)$", line)
     if not m:
-        return line, [], []
+        return line, [], [], []
     head, inner, tail = m.groups()
     entries = re.findall(r"\{[^}]*\}", inner)
     updated: list[str] = []
+    removed: list[str] = []
     present: set[str] = set()
     new_entries: list[str] = []
     for entry in entries:
@@ -935,6 +946,9 @@ def _reconcile_inline_agents(
         cm = re.search(r"\bcommand:\s*([^,}]+)", entry)
         name = nm.group(1).strip().strip("'\"") if nm else None
         command = cm.group(1).strip().strip("'\"") if cm else None
+        if name in OBSOLETE_ACP_AGENT_NAMES:
+            removed.append(name)
+            continue
         if name in desired:
             present.add(name)
             if command != desired[name]:
@@ -948,13 +962,14 @@ def _reconcile_inline_agents(
         new_entries.append(entry)
     added = [name for name in desired if name not in present]
     new_entries.extend(f"{{name: {n}, command: {desired[n]}}}" for n in added)
-    return head + ", ".join(new_entries) + tail, updated, added
+    return head + ", ".join(new_entries) + tail, updated, added, removed
 
 
 def ensure_acp_config(dry_run: bool = False, cfg: Path | None = None) -> None:
     """~/.omnigent/config.yaml 的 acp.agents 受管条目幂等 reconcile。
 
     - 同名旧命令 → 原位更新（flow 行内写法与 block 块式写法都支持）
+    - 已下线条目（OBSOLETE_ACP_AGENT_NAMES）→ 自动移除
     - 缺失条目 → 追加到 agents 列表末尾
     - dry-run 只打印计划不写盘
     - 其他 ACP 条目与配置其余内容保持逐字不变
@@ -965,9 +980,10 @@ def ensure_acp_config(dry_run: bool = False, cfg: Path | None = None) -> None:
     lines = existing.splitlines()
     trailing_newline = existing.endswith("\n")
 
-    def _emit(updated: list[str], added: list[str]) -> None:
+    def _emit(updated: list[str], added: list[str], removed: list[str] | None = None) -> None:
         prefix = "[dry] " if dry_run else ""
-        print(f"{prefix}acp 配置更新: {updated}；追加: {added}")
+        extra = f"；移除: {removed}" if removed else ""
+        print(f"{prefix}acp 配置更新: {updated}；追加: {added}{extra}")
 
     acp_idx = next((i for i, l in enumerate(lines) if l.startswith("acp:")), None)
     if acp_idx is None:
@@ -1001,23 +1017,33 @@ def ensure_acp_config(dry_run: bool = False, cfg: Path | None = None) -> None:
         ]
         _emit([], list(desired))
     elif "[" in lines[agents_idx] and "]" in lines[agents_idx]:
-        new_line, updated, added = _reconcile_inline_agents(lines[agents_idx], desired)
+        new_line, updated, added, removed = _reconcile_inline_agents(lines[agents_idx], desired)
         lines[agents_idx] = new_line
-        if not updated and not added:
+        if not updated and not added and not removed:
             print("acp 配置已是最新，跳过")
             return
-        _emit(updated, added)
+        _emit(updated, added, removed)
     else:
         updated: list[str] = []
+        removed: list[str] = []
+        remove_ranges: list[tuple[int, int]] = []
         present: set[str] = set()
         for start, end in _acp_items(lines, agents_idx):
             name, command, flow = _parse_acp_item(lines, start, end)
-            if not name or name not in desired:
+            if not name:
+                continue
+            if name in OBSOLETE_ACP_AGENT_NAMES:
+                removed.append(name)
+                remove_ranges.append((start, end))
+                continue
+            if name not in desired:
                 continue
             present.add(name)
             if command != desired[name]:
                 _set_acp_command(lines, start, end, flow, desired[name])
                 updated.append(name)
+        for start, end in reversed(remove_ranges):
+            del lines[start:end]
         missing = [(n, c) for n, c in ACP_AGENT_ENTRIES if n not in present]
         if missing:
             base = _indent_of(lines[agents_idx])
@@ -1033,10 +1059,10 @@ def ensure_acp_config(dry_run: bool = False, cfg: Path | None = None) -> None:
                 insert_at += 1
             lines[insert_at:insert_at] = [_acp_flow_entry(n, c) for n, c in missing]
         added = [n for n, _ in missing]
-        if not updated and not added:
+        if not updated and not added and not removed:
             print("acp 配置已是最新，跳过")
             return
-        _emit(updated, added)
+        _emit(updated, added, removed)
 
     if dry_run:
         return
