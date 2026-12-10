@@ -247,6 +247,10 @@ def _candidate_order(
             order.append("exec_codebuddy_mm")
         elif task_class == "frontend-ui":
             order.extend(["exec_codebuddy_glm", "exec_codebuddy_ds"])
+        elif risk == "low" and retry == 0:
+            # 2026-12-10 Boss 拍板：HY4 Flash 3 关校准 3/3 一次通过（0 积分），
+            # 低风险首轮常规开发默认走免费 HY4 Flash，不可用/返工(retry>=1)/中风险切回 DS。
+            order.extend(["exec_codebuddy_hy4", "exec_codebuddy_ds"])
         else:
             order.append("exec_codebuddy_ds")
         return order

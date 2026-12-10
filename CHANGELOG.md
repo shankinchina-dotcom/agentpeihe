@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-10
+
+- **feat · 智能路由/额度护栏 + CodeBuddy 合规余额口 + HY4 Flash 960K 校准上线**：新增 `check_quota.py`、`route_gate.py` 与 `compile_gate_prompt.py --auto-route`；`exec_google` 切 `acp:antigravity-acp`（`gemini-4-neon-high`），`exec_codebuddy_hy4` 钉 `hy4flash-free --context-window 960k --effort high`，`exec_moonshot` 钉 `kimi-code/k3.1-pro`；Controller prompt 精简至 9,645B（12KiB 预算内）。补充 `check_quota.py` 的 CodeBuddy 官方 CLI 适配环境变量 `AGENTPEIHE_CODEBUDDY_QUOTA_CMD` 与 `--set-codebuddy-credits` TTL 保护快照，以及 `SKILL.md` 的低风险自动推进/审批白名单/决策记忆条款；HY4 Flash 3 关实机编码校准 3/3 一次通过（30/30 单测、0 积分，注册表 rev 45），正式将低风险首轮常规开发默认切至免费 HY4 Flash（返工或中风险切 DS），单元测试 113 项全绿。
+
+---
+
 ## 2026-11-17
 
 - **fix · 双副本收敛 + 受控同步 + prompt 95% 预警**：flat→nested 逐条补丁补齐 10-23 CodeBuddy 多通道、Codex luna 与 10-26 K3.1 Pro（已随任务提交并部署）；nested 新版 Win10 HANDOFF、三份 Win10 资料与 WSL 自检脚本回灌 flat，flat `.gitignore` 补到 nested。镜像清单扩展到生成器、公共测试、Windows 文档/脚本共 20 文件，配 3 份 CHANGELOG 共 **23 项 PASS**。新增同步脚本：默认只看 diff，`--apply` 写入，脏源/脏目标必须经授权 `--allow-dirty`，原子替换后自动复检；主仓 CI 做双仓检查与每日复查，flat CI 跑自身单测；主仓 run 44071218410、flat run 44071191031 均 success。prompt 删除重复的会话命名与 ACP 参数措辞但保留规则本体，12KiB 硬门新增 11,673B 预警；默认 dry-run flat/nested = **11,606B/11,630B**，Kimi/no-codex nested = **11,518B**。flat/nested 单测各 **56 OK**，主仓护栏/同步测试 **18 OK**，全量 stores **460/460**；G64 当前子 spec 行为补 **5 项**回归并做父 prompt 负向对照，controller v41 活体验证真实 `exec_anthropic` 子进程使用 3669B worker prompt、非 controller prompt；bundle 11/11 一致，已提交推送并带 `--agent` 重启生效。

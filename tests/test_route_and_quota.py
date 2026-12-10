@@ -402,19 +402,68 @@ class ConcurrencyAtomicityTest(unittest.TestCase):
 
 
 class RouteGateTest(unittest.TestCase):
-    def test_regular_backend_routes_to_ds_even_when_codebuddy_unknown(self):
-        res = rg.route_gate(
+    def test_low_risk_backend_routes_to_free_hy4_and_escalates_on_medium_or_retry(self):
+        # 低风险首轮常规开发 → 免费 HY4 Flash（0 积分），codebuddy=unknown 也可行
+        r_low = rg.route_gate(
             role="executor",
             task_class="backend-integration",
             risk="low",
+            retry=0,
             quota_snapshot=_snap(codebuddy="unknown"),
             registry_path=None,
         )
-        self.assertEqual(res["status"], "ok")
-        self.assertEqual(res["agent_id"], "exec_codebuddy_ds")
-        self.assertEqual(res["session_title"], "关二爷·codebuddy·DS")
-        self.assertEqual(res["recommended_mode"], "initial")
-        self.assertFalse(res["needs_state_summary"])
+        self.assertEqual(r_low["status"], "ok")
+        self.assertEqual(r_low["agent_id"], "exec_codebuddy_hy4")
+        self.assertEqual(r_low["model"], "hy4flash-free")
+        self.assertEqual(r_low["session_title"], "关二爷·codebuddy·HY4")
+        self.assertEqual(r_low["recommended_mode"], "initial")
+        self.assertFalse(r_low["needs_state_summary"])
+
+        # 返工 (retry=1) → 升级 DS，要求新会话 + State Summary
+        r_retry = rg.route_gate(
+            role="executor",
+            task_class="backend-integration",
+            risk="low",
+            retry=1,
+            current_agent_id="exec_codebuddy_hy4",
+            current_model="hy4flash-free",
+            current_harness="acp:codebuddy-hy4",
+            quota_snapshot=_snap(codebuddy="unknown"),
+            registry_path=None,
+        )
+        self.assertEqual(r_retry["status"], "ok")
+        self.assertEqual(r_retry["agent_id"], "exec_codebuddy_ds")
+        self.assertEqual(r_retry["session_title"], "关二爷·codebuddy·DS")
+        self.assertEqual(r_retry["recommended_mode"], "initial")
+        self.assertTrue(r_retry["needs_state_summary"])
+
+        # 中风险首轮 → 直接走 DS（即便 codebuddy=unknown）
+        r_med = rg.route_gate(
+            role="executor",
+            task_class="backend-integration",
+            risk="medium",
+            retry=0,
+            quota_snapshot=_snap(codebuddy="unknown"),
+            registry_path=None,
+        )
+        self.assertEqual(r_med["status"], "ok")
+        self.assertEqual(r_med["agent_id"], "exec_codebuddy_ds")
+        self.assertEqual(r_med["session_title"], "关二爷·codebuddy·DS")
+        self.assertEqual(r_med["recommended_mode"], "initial")
+        self.assertFalse(r_med["needs_state_summary"])
+
+        # 低风险且 HY4 不可用/被排除时 → 平滑回退 DS
+        r_fallback = rg.route_gate(
+            role="executor",
+            task_class="backend-integration",
+            risk="low",
+            retry=0,
+            exclude_vendors=["hunyuan"],
+            quota_snapshot=_snap(codebuddy="unknown"),
+            registry_path=None,
+        )
+        self.assertEqual(r_fallback["status"], "ok")
+        self.assertEqual(r_fallback["agent_id"], "exec_codebuddy_ds")
 
     def test_frontend_glm_enabled_by_default_and_gated_when_disabled(self):
         # 显式关闭 GLM 验真门禁 → 降级 DS
@@ -549,11 +598,11 @@ class RouteGateTest(unittest.TestCase):
         self.assertEqual(r_neon["session_title"], "法正·agy·Neon")
 
     def test_sticky_session_triplet_followup_vs_initial(self):
-        # 三元组完全一致 → followup
+        # 三元组完全一致 → followup（中风险默认 DS）
         r_same = rg.route_gate(
             role="executor",
             task_class="backend-integration",
-            risk="low",
+            risk="medium",
             current_agent_id="exec_codebuddy_ds",
             current_model="deepseek-v4.1-flash",
             current_harness="acp:codebuddy-ds",
@@ -563,11 +612,25 @@ class RouteGateTest(unittest.TestCase):
         self.assertEqual(r_same["recommended_mode"], "followup")
         self.assertFalse(r_same["needs_state_summary"])
 
+        # 低风险 HY4 三元组完全一致 → 同样 followup
+        r_hy4_same = rg.route_gate(
+            role="executor",
+            task_class="backend-integration",
+            risk="low",
+            current_agent_id="exec_codebuddy_hy4",
+            current_model="hy4flash-free",
+            current_harness="acp:codebuddy-hy4",
+            quota_snapshot=_snap(codebuddy="unknown"),
+            registry_path=None,
+        )
+        self.assertEqual(r_hy4_same["recommended_mode"], "followup")
+        self.assertFalse(r_hy4_same["needs_state_summary"])
+
         # harness 或 model 任一变化 → initial + needs_state_summary
         r_diff = rg.route_gate(
             role="executor",
             task_class="backend-integration",
-            risk="low",
+            risk="medium",
             current_agent_id="exec_codebuddy_ds",
             current_model="deepseek-v4-old",
             current_harness="acp:codebuddy-ds",
@@ -618,7 +681,7 @@ class RouteGateTest(unittest.TestCase):
             r_cd = rg.route_gate(
                 role="executor",
                 task_class="backend-integration",
-                risk="low",
+                risk="medium",
                 quota_snapshot=_snap(codebuddy="ok"),
                 registry_path=reg,
             )
@@ -630,7 +693,7 @@ class RouteGateTest(unittest.TestCase):
             r_ev = rg.route_gate(
                 role="executor",
                 task_class="backend-integration",
-                risk="low",
+                risk="medium",
                 quota_snapshot=_snap(codebuddy="ok"),
                 registry_path=reg2,
                 require_registry_evidence=True,
@@ -674,7 +737,7 @@ class RouteGateTest(unittest.TestCase):
                     state_dir=Path(d),
                 )
             self.assertEqual(res["status"], "ok")
-            self.assertEqual(res["agent_id"], "exec_codebuddy_ds")
+            self.assertEqual(res["agent_id"], "exec_codebuddy_hy4")
             self.assertEqual(called_providers, [["codebuddy"]])
             self.assertIsNotNone(orig)
 
@@ -812,6 +875,88 @@ class ControllerPromptTrimTest(unittest.TestCase):
         self.assertIn("--auto-route", files["config.yaml"])
         self.assertIn("--record-cooldown", files["config.yaml"])
         self.assertIn("no_available_route", files["config.yaml"])
+
+
+class CodeBuddySanctionedAdapterTest(unittest.TestCase):
+    """验证 CodeBuddy 命令行适配器与手工确认快照（TTL + 过期不冒充实时）。"""
+
+    def test_cmd_adapter_parses_json_and_plain_number(self):
+        t0 = datetime.datetime(2026, 12, 10, 10, 0, tzinfo=datetime.timezone.utc)
+        res_json = cq.fetch_codebuddy_quota(
+            quota_cmd="cb-quota --json",
+            cmd_runner=lambda argv, timeout: (0, '{"credits_left": 820}', ""),
+            now=t0,
+        )
+        self.assertEqual(res_json["credits_left"], 820)
+        self.assertEqual(res_json["status"], "low")
+        self.assertEqual(res_json["source"], "codebuddy_cmd")
+        self.assertFalse(res_json["stale"])
+
+        res_plain = cq.fetch_codebuddy_quota(
+            quota_cmd="cb-quota",
+            cmd_runner=lambda argv, timeout: (0, "6500\n", ""),
+            now=t0,
+        )
+        self.assertEqual(res_plain["credits_left"], 6500)
+        self.assertEqual(res_plain["status"], "ok")
+
+    def test_manual_snapshot_fresh_then_expired_becomes_stale_unknown(self):
+        t0 = datetime.datetime(2026, 12, 10, 10, 0, tzinfo=datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as d:
+            sd = Path(d)
+            cq.record_codebuddy_credits(750, ttl_hours=6.0, state_dir=sd, now=t0)
+
+            fresh = cq.fetch_codebuddy_quota(
+                state_dir=sd,
+                quota_cmd="",
+                now=t0 + datetime.timedelta(hours=2),
+            )
+            self.assertEqual(fresh["credits_left"], 750)
+            self.assertEqual(fresh["status"], "low")
+            self.assertEqual(fresh["source"], "manual_snapshot")
+            self.assertFalse(fresh["stale"])
+
+            expired = cq.fetch_codebuddy_quota(
+                state_dir=sd,
+                quota_cmd="",
+                now=t0 + datetime.timedelta(hours=7),
+            )
+            self.assertIsNone(expired["credits_left"])
+            self.assertEqual(expired["status"], "unknown")
+            self.assertTrue(expired["stale"])
+
+    def test_cli_set_codebuddy_credits_invalidates_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECK_QUOTA),
+                    "--state-dir",
+                    d,
+                    "--set-codebuddy-credits",
+                    "4200",
+                    "--ttl-hours",
+                    "12",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            data = json.loads(r.stdout)
+            self.assertEqual(data["status"], "recorded")
+            self.assertEqual(data["codebuddy_snapshot"]["credits_left"], 4200)
+
+            r2 = subprocess.run(
+                [sys.executable, str(CHECK_QUOTA), "--state-dir", d, "--provider", "codebuddy"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            snap = json.loads(r2.stdout)
+            self.assertEqual(snap["pools"]["codebuddy"]["credits_left"], 4200)
+            self.assertEqual(snap["pools"]["codebuddy"]["status"], "ok")
 
 
 if __name__ == "__main__":

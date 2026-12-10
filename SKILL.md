@@ -19,7 +19,8 @@ Before planning or execution:
 2. If they conflict materially, list the exact conflict, stop and set Next Owner to Boss.
 3. Extract current project red lines.
 4. If named models or historical capability reuse is involved, read `/Users/shankluo/.agent-collaboration/model-capability-registry.md`.
-5. Define one gate, a Todo list, allowed actions, forbidden actions, validation and stop conditions.
+5. Before approving or advancing gates, check `/Users/shankluo/.agent-collaboration/boss-decisions.md`, `/Users/shankluo/.agent-collaboration/boss-rejections.md`, and `/Users/shankluo/.agent-collaboration/approval-whitelist.md`.
+6. Define one gate (with `Risk class: low/medium/high`), a Todo list, allowed actions, forbidden actions, validation and stop conditions.
 
 ## Roles
 
@@ -125,6 +126,7 @@ Output: a **Project Charter** (draft gate sequence + role assignment + red lines
 Every gate contains:
 ```text
 Gate name:
+Risk class: low / medium / high
 Goal:
 Allowed actions:
 Forbidden actions:
@@ -133,6 +135,12 @@ Stop conditions:
 Expected report format:
 Next Owner after completion:
 ```
+
+Layered approval & decision memory (P1 protocol):
+
+- **Low-risk auto-advance**: When a gate is `Risk class: low` AND does **not** match any rule in `/Users/shankluo/.agent-collaboration/approval-whitelist.md`, the controller may advance consecutive gates within the approved charter without interrupting the Boss per gate, summarizing outcomes at milestone close.
+- **Whitelist escalation (fail-closed)**: Any gate matching `approval-whitelist.md` (or `Risk class: high`) MUST pause for Boss approval. If approval times out (24h default), the default action is **always `deny` / Paused** (`Next Owner = Boss`), never auto-approve.
+- **Decision memory sync**: Before opening a gate, consult `boss-decisions.md` and `boss-rejections.md` (never re-propose rejected items). Whenever the Boss issues a new ruling, append it with exact quote and increment `decisionRevision` by 1 after re-reading.
 
 Preflight (executor starts only after this passes):
 

@@ -42,6 +42,9 @@ from typing import Any, Callable
 DEFAULT_STATE_DIR = Path.home() / ".agent-collaboration"
 CACHE_FILENAME = "quota-cache.json"
 COOLDOWN_FILENAME = "quota-state.json"
+CODEBUDDY_SNAPSHOT_FILENAME = "codebuddy-credits.json"
+CODEBUDDY_QUOTA_CMD_ENV = "AGENTPEIHE_CODEBUDDY_QUOTA_CMD"
+DEFAULT_CODEBUDDY_SNAPSHOT_TTL_HOURS = 24.0
 DEFAULT_TTL_SECONDS = 300
 
 KIMI_USAGES_URL = "https://api.kimi.com/coding/v1/usages"
@@ -523,14 +526,91 @@ def fetch_agy_quota(
 # ---------------------------------------------------------------------------
 
 
+def _parse_codebuddy_credits_output(raw: str) -> float | int | None:
+    """Parse a sanctioned CLI/adapter output (plain number or JSON object) into credits."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    direct = _to_float(text)
+    if direct is not None and direct >= 0:
+        return int(direct) if float(direct).is_integer() else round(direct, 2)
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(obj, dict):
+        for key in ("credits_left", "remaining_credits", "credits", "balance", "remaining"):
+            num = _to_float(obj.get(key))
+            if num is not None and num >= 0:
+                return int(num) if float(num).is_integer() else round(num, 2)
+    return None
+
+
+def record_codebuddy_credits(
+    credits_left: float,
+    *,
+    ttl_hours: float = DEFAULT_CODEBUDDY_SNAPSHOT_TTL_HOURS,
+    source: str = "manual_snapshot",
+    state_dir: Path = DEFAULT_STATE_DIR,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """原子写入一次经过确认的 CodeBuddy/WorkBuddy 账户总余额快照（带 TTL 过期保护）。"""
+    num = _to_float(credits_left)
+    if num is None or num < 0:
+        raise ValueError("credits_left 必须为非负数字")
+    if ttl_hours <= 0:
+        raise ValueError("ttl_hours 必须为正数")
+    now_dt = now or utc_now()
+    val: int | float = int(num) if float(num).is_integer() else round(num, 2)
+    expires_dt = now_dt + datetime.timedelta(hours=ttl_hours)
+    entry = {
+        "version": 1,
+        "credits_left": val,
+        "recorded_at": iso_now(now_dt),
+        "expires_at": iso_now(expires_dt),
+        "ttl_hours": ttl_hours,
+        "source": source,
+    }
+    snap_path = state_dir / CODEBUDDY_SNAPSHOT_FILENAME
+    locked_update_json(snap_path, lambda _cur: entry)
+
+    # 立即失效 codebuddy 缓存，让下一次路由立即可见最新余额
+    cache_path = state_dir / CACHE_FILENAME
+
+    def _invalidate_cb(cur: dict[str, Any]) -> dict[str, Any]:
+        pools = dict(cur.get("pools") or {})
+        pools.pop("codebuddy", None)
+        return {"version": 1, "updated_at": iso_now(now_dt), "pools": pools}
+
+    locked_update_json(cache_path, _invalidate_cb)
+    return entry
+
+
 def fetch_codebuddy_quota(
     *,
     workbuddy_fetcher: Callable[[], float | int | None] | None = None,
+    state_dir: Path | None = None,
+    quota_cmd: str | None = None,
+    cmd_runner: Callable[[list[str], float], tuple[int, str, str]] | None = None,
     now: datetime.datetime | None = None,
+    timeout: float = 10.0,
 ) -> dict[str, Any]:
-    """只读 WorkBuddy 账户总剩余积分；不可用时严格返回 unknown 且 credits_left=None。"""
-    checked_at = iso_now(now)
+    """只读 WorkBuddy/CodeBuddy 账户总剩余积分；不可用或快照过期时严格降级为 unknown。
+
+    优先级（严禁扫描 ~/.codebuddy/projects/**/*.jsonl 估算余额，严禁探测未公开私有 IPC）：
+      1. 显式注入的 ``workbuddy_fetcher``（单测或官方适配器）；
+      2. 环境变量 ``AGENTPEIHE_CODEBUDDY_QUOTA_CMD`` 指定的官方/合规命令行适配器；
+      3. ``<state_dir>/codebuddy-credits.json`` 未过期的手工确认快照（过期标 ``stale=True`` 且降级 ``unknown``）；
+      4. 均不可用时严格返回 5 字段 ``unknown``（``credits_left=None``）。
+    """
+    import shlex
+
+    now_dt = now or utc_now()
+    checked_at = iso_now(now_dt)
     credits: float | int | None = None
+    source = "workbuddy_ipc"
+    stale = False
+
     if workbuddy_fetcher is not None:
         try:
             raw = workbuddy_fetcher()
@@ -539,13 +619,45 @@ def fetch_codebuddy_quota(
                 credits = int(num) if float(num).is_integer() else round(num, 2)
         except Exception:
             credits = None
+    else:
+        effective_cmd = (
+            quota_cmd if quota_cmd is not None else os.environ.get(CODEBUDDY_QUOTA_CMD_ENV, "")
+        ).strip()
+        if effective_cmd:
+            source = "codebuddy_cmd"
+            try:
+                argv = shlex.split(effective_cmd)
+                if argv:
+                    def _default_run(a: list[str], t: float) -> tuple[int, str, str]:
+                        p = subprocess.run(a, capture_output=True, text=True, timeout=t)
+                        return p.returncode, p.stdout, p.stderr
+
+                    runner = cmd_runner or _default_run
+                    rc, stdout, _stderr = runner(argv, timeout)
+                    if rc == 0:
+                        credits = _parse_codebuddy_credits_output(stdout)
+            except Exception:
+                credits = None
+
+        if credits is None and state_dir is not None:
+            snap = _read_json_safe(state_dir / CODEBUDDY_SNAPSHOT_FILENAME)
+            if isinstance(snap, dict) and "credits_left" in snap:
+                source = str(snap.get("source") or "manual_snapshot")
+                expires_dt = parse_iso_dt(snap.get("expires_at"))
+                if expires_dt is not None and expires_dt > now_dt:
+                    num = _to_float(snap.get("credits_left"))
+                    if num is not None and num >= 0:
+                        credits = int(num) if float(num).is_integer() else round(num, 2)
+                else:
+                    # 过期快照绝不冒充实时数据：降级 unknown 并标 stale=True
+                    stale = True
 
     if credits is None:
         return {
             "credits_left": None,
             "checked_at": checked_at,
-            "source": "workbuddy_ipc",
-            "stale": False,
+            "source": source,
+            "stale": stale,
             "status": "unknown",
         }
 
@@ -559,7 +671,7 @@ def fetch_codebuddy_quota(
     return {
         "credits_left": credits,
         "checked_at": checked_at,
-        "source": "workbuddy_ipc",
+        "source": source,
         "stale": False,
         "status": status,
     }
@@ -677,7 +789,7 @@ def get_quota_snapshot(
     fetchers: dict[str, Callable[[], dict[str, Any]]] = {
         "moonshot": kimi_fetcher or (lambda: fetch_kimi_quota(now=now_dt)),
         "google": agy_fetcher or (lambda: fetch_agy_quota(now=now_dt)),
-        "codebuddy": codebuddy_fetcher or (lambda: fetch_codebuddy_quota(now=now_dt)),
+        "codebuddy": codebuddy_fetcher or (lambda: fetch_codebuddy_quota(state_dir=state_dir, now=now_dt)),
     }
 
     fresh_updates: dict[str, dict[str, Any]] = {}
@@ -761,9 +873,34 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--minutes", type=int, default=None, help="冷却分钟数（配合 --record-cooldown）")
     ap.add_argument("--reset-at", default=None, help="上游返回的精确 ISO8601 解封时间")
     ap.add_argument("--reason", default="rate_limit_429", help="冷却原因说明")
+    ap.add_argument(
+        "--set-codebuddy-credits",
+        type=float,
+        default=None,
+        metavar="CREDITS",
+        help="写入一次经确认的 CodeBuddy/WorkBuddy 账户总剩余积分快照（带 TTL 过期保护）",
+    )
+    ap.add_argument(
+        "--ttl-hours",
+        type=float,
+        default=DEFAULT_CODEBUDDY_SNAPSHOT_TTL_HOURS,
+        help="CodeBuddy 余额快照有效小时数（默认 24h）",
+    )
     args = ap.parse_args(argv)
 
     state_dir = Path(args.state_dir).expanduser()
+    if args.set_codebuddy_credits is not None:
+        try:
+            entry = record_codebuddy_credits(
+                args.set_codebuddy_credits,
+                ttl_hours=args.ttl_hours,
+                state_dir=state_dir,
+            )
+        except ValueError as e:
+            print(f"错误: {e}", file=sys.stderr)
+            return 2
+        print(json.dumps({"status": "recorded", "codebuddy_snapshot": entry}, ensure_ascii=False, indent=2))
+        return 0
     if args.record_cooldown:
         try:
             entry = record_cooldown(
