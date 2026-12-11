@@ -312,7 +312,7 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 
 | 通道 | 正确接法 | 禁止 |
 |------|----------|------|
-| 丞相 Controller | 优先级 kimi → codex → claude-sdk → pi；当前实例 kimi-native（K3.1 Pro）；显式 `--brain codex` 不受 `--no-codex` 压制；`--brain agy` → antigravity-native；`--brain claude-native` → Claude Code CLI（显式选择，不要求真 anthropic，vendor=moonshot 拒绝） | 用 CC Switch 把大脑指到 Kimi |
+| 丞相 Controller | 优先级 kimi → codex → claude-sdk → pi；当前实例 `kimi-native`（会话级隔离锁定 `kimi-code/k3.1-pro` 1M + `effort=max`，不改动全局 `~/.kimi-code/config.toml`）；显式 `--brain codex` 不受 `--no-codex` 压制；`--brain agy` → `acp:antigravity-acp`；`--brain claude-native` → Claude Code CLI（显式选择，不要求真 anthropic，vendor=moonshot 拒绝） | 用 CC Switch 把大脑指到 Kimi |
 | DeepSeek 工人 | **CC Switch + Claude Code 壳** → `exec_deepseek` + `claude-native`（借 Claude 底座） | 默认 **`deepseek-v4-flash-vision-exp[1M]`**（vision-exp 图片输入 + 1M 上下文，2026-09-09 起；pi 直连备选仍为无后缀稳定版 `deepseek-v4-flash`）；`~/.claude/settings.json` 的 `ANTHROPIC_MODEL` 须带 `[1M]`，否则 TUI 常显示 200k。勿再默认 pi 直连当主路径；勿与 Kimi 共用 Claude 壳 |
 | DeepSeek 工人（第二通道） | `exec_deepseek_hermes` + `hermes-native`（hermes CLI 直连 api.deepseek.com，model=`deepseek-v4-flash` 即官方 V4-Flash-0731，显示名 hermes-DeepSeekFlash（直连）） | 2026-09-09 起入池，与壳 exec_deepseek（vision-exp）异构并存；仅在 hermes 默认模型为 DeepSeek 时自动生成 |
 | Kimi 手工 | 网页选 Kimi 或 `omnigent-zh kimi` | 占 Claude / CC Switch |
@@ -321,8 +321,8 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 | 官方 Anthropic Claude | 可选；大概率不用 | — |
 | GLM 5.2 工人 | ~~`exec_zhipu` + `hermes-native`~~ **cooldown-until 2026-12-31（下架中）**：火山方舟 Agent Plan 2026-09-23 到期不续费，注册表冷却条目压住自动入池；恢复时删 cooldown 重跑生成器 | 冷却期勿手工派 exec_zhipu（额度已尽） |
 | CodeBuddy 工人 | `exec_codebuddy` + `acp:codebuddy`（`codebuddy --acp`，模型跟 CLI 全局默认——TUI `/model` 与 `codebuddy config set -g model <id>` 都会改写全局默认；切完须重跑生成器 + 重启，池表/vendor 才与实际一致） | 2026-09-24 起入池；vendor 按默认模型实际后端（生成器自动判定）；session/new 传 model 无效——要钉死单工人只能改 acp command 加 `--model <id>`（进程级，优先于全局默认）；2026-10-23 起保留为**手工位**（多通道落地后不再承担默认派发） |
-| CodeBuddy 多通道钉模型（2026-10-23 Boss 定） | `exec_codebuddy_ds` + `acp:codebuddy-ds`（钉 `deepseek-v4.1-flash`）/ `exec_codebuddy_mm` + `acp:codebuddy-mm`（钉 `minimax-m4`）/ `exec_codebuddy_mimo` + `acp:codebuddy-mimo`（钉 `mimo-v2.6-pro`）/ `exec_codebuddy_hy4` + `acp:codebuddy-hy4`（钉 `hy4flash-free`），acp command 均含 `--permission-mode bypassPermissions --effort max --autocompact auto`（最高思考档 + 跟随模型完整窗口的最高上下文）；`~/.omnigent/config.yaml` 的 acp.agents 多 name 条目（name 自动 slug 化为 harness） | vendor 分别 deepseek / minimax / xiaomi / hunyuan（钉死，无需 sniff）；**关二爷默认通道 = DS，法正默认通道 = MM**；MiMo / HY4 备选可用（换默认须 Boss 明令）；CLI 双开 + omnigent 端到端派发冒烟均 PASS（进程 argv 与钉定一致、自报模型正确、并发共享 `~/.codebuddy` 无冲突） |
-| agy 工人（2026-12-08 入池） | `exec_google` + `antigravity-native`（agy CLI，模型跟 agy 默认，`permission_mode: bypassPermissions`） | vendor=google；备选可用；agy 未登录时先请 Boss 手工登录，不自动开 OAuth；`~/.omnigent/config.yaml` 无需 ACP 条目 |
+| CodeBuddy 多通道钉模型（2026-12-10 更新） | `exec_codebuddy_ds` + `acp:codebuddy-ds`（钉 `deepseek-v4.1-flash` 1m/max）/ `exec_codebuddy_mm` + `acp:codebuddy-mm`（钉 `minimax-m4` 1m/max）/ `exec_codebuddy_glm` + `acp:codebuddy-glm`（钉 `glm-5.4` 1m/max）/ `exec_codebuddy_hy4` + `acp:codebuddy-hy4`（钉 `hy4flash-free --context-window 960k --effort high --autocompact auto`，0 积分免费通道），acp command 均含 `--permission-mode bypassPermissions`；旧 MiMo 通道已移除；`~/.omnigent/config.yaml` 的 acp.agents 多 name 条目（name 自动 slug 化为 harness） | vendor 分别 deepseek / minimax / zhipu / hunyuan（钉死，无需 sniff）；**2026-12-10 现行默认**：低风险首轮常规开发 & 马良专项 = 免费 HY4 Flash，返工/中风险 = DS，高风险/连败 = MM，前端 UI = GLM-5.4；HY4 Flash 已通过 3 关实战校准（3/3 一次过、30/30 单测、0 积分） |
+| agy 工人（2026-12-10 切官方 ACP） | `exec_google` + `acp:antigravity-acp`（`agy acp --stdio --dangerously-skip-permissions`，model=`gemini-4-neon-high`；`~/.omnigent/config.yaml` 注册 `Antigravity ACP` 条目，且 `tui.agy_plan: Google AI Pro` 供 REPL 横幅零子进程显示会员等级） | vendor=google；**法正默认独立复核通道**（与 Kimi 及 CodeBuddy 全系 100% 异厂商）+ 安全审计专项；避免旧 `antigravity-native` 内部 connect-RPC CSRF 401 问题 |
 
 换池：`python3 agentpeihe/gen_controller_bundle.py [--brain kimi|codex|claude-native|agy] [--no-codex]`，然后带 `--agent` 重启 server 重注册。
 
@@ -333,7 +333,8 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 丞相大脑可直接挂 kimi-native（网页：智能体=丞相，执行器=Kimi），与 codex/claude 大脑能力对齐：
 
 - **角色注入**：agent instructions 写入会话级 `$KIMI_CODE_HOME/AGENTS.md`（读全局合并、只写会话 home，全局与 workspace 零污染）。grok 工人走 `--agent-profile`、hermes 工人走 per-session `HERMES_HOME/SOUL.md`，同日接通。
-- **调度通道**：spec 含 `tools.agents`/`spawn` 的 kimi 会话在 launch 前自动起 serve-mcp relay，会话级 `mcp.json` 挂 `mcp__omnigent__*` 工具——丞相可 `sys_session_send` 派全部 exec_* 工人（当前：DeepSeek×2/Grok/Kimi/CodeBuddy×5/agy——codebuddy 含跟全局默认的手工位 + ds/mm/mimo/hy4 四条钉模型通道），子会话按阵容可见性命名挂侧栏。relay 失败时兜底自动开 kimi swarm 模式（内置 AgentSwarm，同 vendor）。kimi 原生 Agent/AgentSwarm 子代理流程不受影响。
+- **会话级配置隔离（2026-12-10 起）**：`build_kimi_session_home` 仅改写每会话独立的 `$KIMI_CODE_HOME/config.toml`，将 Omnigent 启动的 Kimi 会话默认锁定为 `kimi-code/k3.1-pro`（1M 上下文）且 `[thinking] effort = "max"` 与 `models."kimi-code/k3.1-pro".default_effort = "max"`，**绝不修改用户全局 `~/.kimi-code/config.toml`**（避免与其他 IDE 切换 K2.8 互相串改）。
+- **调度通道**：spec 含 `tools.agents`/`spawn` 的 kimi 会话在 launch 前自动起 serve-mcp relay，会话级 `mcp.json` 挂 `mcp__omnigent__*` 工具——丞相可 `sys_session_send` 派全部 exec_* 工人（当前：DeepSeek×2 / Grok / Kimi / CodeBuddy×5 含手工位 + ds/mm/hy4/glm 四条钉模型通道 / agy ACP），子会话按阵容可见性命名挂侧栏。relay 失败时兜底自动开 kimi swarm 模式（内置 AgentSwarm，同 vendor）。kimi 原生 Agent/AgentSwarm 子代理流程不受影响。
 - **唤醒链**：新增 kimi idle poster（`kimi_native_status`），子代理完成自动唤醒丞相验收；同 workdir 父子会话的 forwarder wire 锁定已修（按 createdAt 就近匹配）。
 - **前提**：kimi 侧走 yolo（全局默认或 `--yolo`），MCP 工具免审批实测通过；非 yolo 模式的审批行为未测。
 
@@ -356,16 +357,13 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 - 2026-08-10 前存在 labels 不跟 harness 走的 bug：改成 Codex 仍 stamp `kimi-native-ui`、把 gpt-5.6-* 塞进 Kimi（PITFALLS 坑 17，已修）。硬刷新前端后以**新建会话**为准。
 - 2026-08-20 前存在 override 只管终端不管 turn 的 bug：TUI 起来了但 turn 被默认大脑接走（坑 31，已修）。**验收换脑必须看 TUI 实况或 runner 日志的 harness 名**，页面有回复不算数（回复可能来自别的大脑）。
 
-**Codex 模型策略（Boss 2026-08-10）**：**新项目 / 新会话只用 GPT-5.6 家族**（`gpt-5.6-sol` / `terra` / `luna`）。**禁止** 再派 `gpt-5.5`、`gpt-5.4`、`gpt-5.4-mini` 及各类 5.4-mini 变体（如 `…codexswic…`）——会与 `reasoning_effort=max` 等档位冲突（`unsupported_value`）。池子默认：`gen_controller_bundle` 的 `CODEX_WORKER_MODEL=gpt-5.6-sol`；catalog 静态列表已对齐 5.6。
+**Codex 模型策略（2026-12-10 Boss 确认）**：静态目录仅保留 **`gpt-6.1-sol`（1M 上下文）**，不再恢复旧多模型列表（`gpt-5.6-*` / `gpt-5.5` / `gpt-5.4-*` 均不再列出）。池子默认：`gen_controller_bundle.py` 的 `CODEX_WORKER_MODEL=gpt-6.1-sol`；静态选择器 `codexNativeModels.ts` 仅含 `gpt-6.1-sol`。
 
-**GPT-5.6 推理档位**（静态选择器 / `reasoning_effort`，对齐本机 Codex `models_cache.json`）：
+**GPT-6.1 Sol 推理档位**（对齐本机 `~/.codex/ushot-model-catalog.json`）：
 
 | 模型 | 可选 effort | 备注 |
 |------|-------------|------|
-| `gpt-5.6-sol` / `gpt-5.6-terra` | low · medium · high · xhigh · **max** · **ultra** | 与 Codex 客户端「轻度…最大/超高」对应 |
-| `gpt-5.6-luna` | low · medium · high · xhigh · **max** | 目录无 ultra |
-
-网页档位文案目前为英文 id（`max`/`ultra`），与 Codex 繁中 UI（最大/超高）同义不同名。**不要** 把 max 套在 5.4-mini 上。
+| `gpt-6.1-sol` | low · medium · high · xhigh | 默认 `medium`；仅 `exec_openai` 启用时参与自动调度 |
 
 **验收锚点（Boss 2026-08-10）：** 丞相 + Codex（sol 等）真实任务已跑通——会话 `harness=codex`、终端 `tui:main` = Omnigent REPL、后台 `codex app-server`。
 
@@ -452,6 +450,19 @@ python3 gen_controller_bundle.py --brain codex   # 指定大脑（默认自动�
 1. 重跑生成器/改 bundle → 重启必带 `--agent`（坑 33），验证 `/v1/agents` version +1
 2. 改 controller prompt 后 → dry-run 必须低于 12KiB 硬门并留意 95% 消重预警；第一发 claude-native 派单盯 runner 日志 `command too long`，并核对子会话注入的是自己的 spec prompt（坑 35）
 3. 模型池变动 → 重跑生成器，不手改 YAML
+
+**常用自检与额度命令（2026-12-10 新增）**
+
+```bash
+# 查看各家实时额度（只读，零积分）
+python3 agentpeihe/check_quota.py --refresh
+# 录入 CodeBuddy 手动积分快照（默认 24h 有效，过期自动回落 unknown）
+python3 agentpeihe/check_quota.py --set-codebuddy-credits 8500
+# 预览某关路由结果（不发会话）
+python3 agentpeihe/route_gate.py --role executor --task-class backend-integration --risk low --retry 0
+# 全仓护栏对账（双仓镜像 + CHANGELOG 查重）
+python3 scripts/check_project_guardrails.py
+```
 
 **备用：API 应急注入（绕过 UI 给丞相发消息）**
 

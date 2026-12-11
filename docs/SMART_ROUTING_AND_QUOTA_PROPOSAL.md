@@ -1,6 +1,6 @@
 # agentpeihe 智能模型路由与 CLI 额度感知改造方案
 
-> **文档状态**：评审定稿，待 G0 验真；不代表任何候选通道已经可用，也不构成实施、付费调用或部署授权。
+> **文档状态**：**已落地并验收上线（2026-12-10）**。`check_quota.py`、`route_gate.py`、`compile_gate_prompt.py --auto-route` 及 `gen_controller_bundle.py` 均已实现并通过 113 项单测；`exec_google` 已验真切官方 `acp:antigravity-acp`（`gemini-4-neon-high`）；HY4 Flash（`hy4flash-free`，960K/high，0 积分）于 2026-12-10 通过 3 关编码校准（3/3 一次过、30/30 单测）并获批成为低风险首轮常规开发默认通道；CodeBuddy 余额按合规原则提供 `AGENTPEIHE_CODEBUDDY_QUOTA_CMD` 与 `--set-codebuddy-credits` 手动快照（默认安全降级 `unknown`）。下文保留原始设计定稿供架构追溯。
 > **目标**：在不修改 `omnigent-zh-cn` 核心代码的前提下，仅改造 `agentpeihe/` 工具链，实现确定性按关选模、额度感知降级、异厂商独立复核，以及失败／限流后的安全重路由。
 > **本轮收敛**：CodeBuddy 只读取 WorkBuddy 账户总剩余积分；Gemini 等会员开通后验收；路由由 `compile_gate_prompt.py --auto-route` 单入口调用，动态路由结果与确定性 Prompt 正文严格分离。
 

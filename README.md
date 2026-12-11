@@ -1,15 +1,22 @@
 # Agent 配合（agentpeihe）
 
-多 Agent 协作的关卡（Gate）制度 + omnigent 自动化编排部署 —— 一次只批一个关卡，执行完汇报，不自动推进；模型池、角色、vendor 全部由环境检测自动调配，不手改配置。
+多 Agent 协作的关卡（Gate）制度 + omnigent 自动化编排部署 —— 支持按风险分级推进（低风险可自动连推、命中白名单强制升级审批），内置确定性智能路由与额度护栏；模型池、角色、vendor 全部由环境检测自动调配，不手改配置。
 
 ## 这个仓库有什么
 
 | 文件 | 内容 |
 |------|------|
-| `SKILL.md` | agentpeihe 协作协议（关卡契约、报告契约、人工中继模式、多维度评分规则） |
-| `gen_controller_bundle.py` | **自动调配生成器**：检测本机 CLI/API key/CC Switch 实际后端/注册表 cooldown，一键生成 omnigent controller bundle——换模型、换大脑、换机器，重跑它就行 |
-| `docs/omnigent-agentpeihe-deploy.md` | 双机部署指南（macOS + Windows WSL2），含 provider 配置、proxy/NO_PROXY 国内外混用、角色化验收 |
-| `docs/PITFALLS.md` | **踩坑实录**：10 个真实坑，每个按「坑→为什么→怎么解→同类怎么避免」组织。下载本项目前建议先读 |
+| `SKILL.md` | agentpeihe 协作协议（关卡契约、报告契约、风险分级与审批白名单、决策记忆、多维度评分规则） |
+| `gen_controller_bundle.py` | **自动调配生成器**：检测本机 CLI / ACP / API key / CC Switch 实际后端 / 注册表 cooldown，一键生成 omnigent controller bundle（内建 12KiB prompt 硬门与 95% 预警） |
+| `check_controller_bundle.py` | **部署对账工具**：只读比对生成计划与已部署 `~/.omnigent/agents/controller` 的文件与内容漂移 |
+| `check_quota.py` | **只读额度与冷却探针**：查询 Kimi / Antigravity (`agy`) 额度，支持 CodeBuddy 官方 CLI 适配环境变量（`AGENTPEIHE_CODEBUDDY_QUOTA_CMD`）与 TTL 保护手动快照（`--set-codebuddy-credits`），并发文件锁 + 429 冷却记录 |
+| `route_gate.py` | **确定性按关路由器**：按角色、任务类型、风险/重试次数、额度与双异厂商（同时异于 Executor 与丞相）规则选模，输出 Sticky Session 判定 |
+| `compile_gate_prompt.py` | **关卡 Prompt 编译器**：支持 `--auto-route` 单入口输出 `{"route", "prompt"}`，保证子 Agent Prompt 正文逐字节确定性（命中 Prompt Cache） |
+| `docs/omnigent-agentpeihe-deploy.md` | 双机部署指南（macOS + Windows WSL2），含通道隔离表、proxy/NO_PROXY 国内外混用、日常操作卡与 8 项验收 |
+| `docs/SMART_ROUTING_AND_QUOTA_PROPOSAL.md` | 智能路由与额度感知改造方案（已落地） |
+| `docs/PROMPT_COMPILER_SESSION_POOL.md` | Prompt 编译器与 Sticky Session 会话池规范 |
+| `docs/PITFALLS.md` | **踩坑实录**：38 个真机实测坑，按「坑→为什么→怎么解→同类怎么避免」组织，部署前必读 |
+| `tests/` | 完整单元测试（113 项：bundle 生成/对账、Prompt 确定性、额度探针、双异厂商路由与 429 闭环） |
 
 ## 快速开始（omnigent 自动化，Mac 示例）
 
@@ -17,7 +24,7 @@
 
 ```bash
 # 1. 装 omnigent（需 Python 3.12+ / Node 22+ / uv / tmux）
-uv tool install --force --python 3.12 "git+https://github.com/professoryu06/omnigent-zh-cn.git"
+uv tool install --force --python 3.12 "git+https://github.com/shankinchina-dotcom/omnigent-zh-cn.git"
 
 # 2. 准备执行体（按需，至少有 2 个不同 vendor）
 #    - 订阅 CLI：`claude` / `codex` / `kimi` 登录即可，不要 API key
@@ -30,13 +37,20 @@ export OMNIGENT_RUNNER_ENV_PASSTHROUGH="DEEPSEEK_API_KEY"
 # 3. 配置 provider（API 模型才需要）：~/.omnigent/config.yaml，示例见部署文档第三步
 
 # 4. 生成 controller bundle（自动检测环境，不手改 YAML）
-python3 gen_controller_bundle.py
-#    输出：~/.omnigent/agents/controller/（大脑 + 可用工人池 + vendor 互审规则）
+python3 gen_controller_bundle.py --brain kimi --no-codex
+#    输出：~/.omnigent/agents/controller/（大脑 + 可用工人池 + 自动路由指令）
 
-# 5. 注册并启动（必须前台模式带 --agent；改 bundle 后要重启）
+# 5. 注册并启动（两进程；改 bundle 后重启必须带 --agent）
 omnigent-zh server --no-open --agent ~/.omnigent/agents/controller
+# 另开终端保持 Host 常驻
+omnigent-zh host
 
-# 6. 浏览器打开 http://localhost:6767，"智能体"区选 controller 发任务
+# 6. 浏览器打开 http://127.0.0.1:6767，"智能体"区选 丞相 发任务
+
+# 常用路由/额度自检命令
+python3 check_quota.py --refresh
+python3 route_gate.py --role executor --task-class backend-integration --risk low --retry 0
+python3 -m unittest discover -s tests
 ```
 
 **别踩坑**：上面每一步都对应 `docs/PITFALLS.md` 里一个实测过的坑（agent 不注册不显示、native 大脑不显示名字、headless 审批死锁、model 放错层级、runner 拿不到 key、国内外代理互掐……）。装之前读一遍，省三小时。
@@ -51,7 +65,11 @@ omnigent-zh server --no-open --agent ~/.omnigent/agents/controller
 | Reviewer | 法正 | 独立核验，必须与 Executor 不同 vendor |
 | Specialist | 马良 | 有边界的领域任务 |
 
-角色与模型**解耦**：同一份 instructions，生成器按环境把可用模型填进池子；Reviewer 异 vendor 由 Controller 派发时显式自检（按实际后端算，CC Switch 壳按真实 vendor 不按 CLI 名）。
+角色与模型**解耦**，由 `route_gate.py` 按当前额度与风险确定性派发（2026-12-10 现行默认）：
+- **诸葛丞相（大脑）**：`kimi-native`（会话级隔离锁定 `kimi-code/k3.1-pro`，1M，`effort=max`）
+- **关二爷（执行）**：低风险首轮常规开发 → 免费 `exec_codebuddy_hy4`（`hy4flash-free`，960K/high，0 积分）；返工或中风险 → `exec_codebuddy_ds`（`deepseek-v4.1-flash`）；高风险或两次返工 → `exec_codebuddy_mm`（`minimax-m4`）；前端 UI → `exec_codebuddy_glm`（`glm-5.4`）
+- **法正（复核）**：`exec_google`（`acp:antigravity-acp`，`gemini-4-neon-high`），硬性要求同时异于 Executor 和丞相
+- **马良（专项）**：文档/检索/台账 → 免费 `exec_codebuddy_hy4`；安全/数据核查 → `exec_google`
 
 ## 多维度模型评分
 
